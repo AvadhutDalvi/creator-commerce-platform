@@ -55,7 +55,7 @@ erDiagram
     }
     CREATOR_PROFILES {
         uuid id PK
-        uuid user_id FK_UK
+        uuid user_id FK
         string display_name
         string bio
         string location
@@ -64,7 +64,7 @@ erDiagram
     }
     BUSINESS_PROFILES {
         uuid id PK
-        uuid user_id FK_UK
+        uuid user_id FK
         string business_name
         string description
         string website_url
@@ -104,7 +104,9 @@ Tables: `verification_applications`, `verification_documents`, `verification_dec
 
 ```mermaid
 erDiagram
-    USERS { uuid id PK }
+    USERS {
+        uuid id PK
+    }
     VERIFICATION_APPLICATIONS {
         uuid id PK
         uuid user_id FK
@@ -145,8 +147,12 @@ Tables: `campaigns`, `applications`.
 
 ```mermaid
 erDiagram
-    BUSINESS_PROFILES { uuid id PK }
-    CREATOR_PROFILES { uuid id PK }
+    BUSINESS_PROFILES {
+        uuid id PK
+    }
+    CREATOR_PROFILES {
+        uuid id PK
+    }
     CAMPAIGNS {
         uuid id PK
         uuid business_profile_id FK
@@ -184,10 +190,18 @@ Tables: `collaborations`, `offer_versions`, `offer_acceptances`.
 
 ```mermaid
 erDiagram
-    APPLICATIONS { uuid id PK }
-    CREATOR_PROFILES { uuid id PK }
-    BUSINESS_PROFILES { uuid id PK }
-    USERS { uuid id PK }
+    APPLICATIONS {
+        uuid id PK
+    }
+    CREATOR_PROFILES {
+        uuid id PK
+    }
+    BUSINESS_PROFILES {
+        uuid id PK
+    }
+    USERS {
+        uuid id PK
+    }
     COLLABORATIONS {
         uuid id PK
         uuid application_id FK_UK
@@ -242,8 +256,12 @@ Tables: `deliverables`, `deliverable_submissions`, `deliverable_files`, `revisio
 
 ```mermaid
 erDiagram
-    COLLABORATIONS { uuid id PK }
-    USERS { uuid id PK }
+    COLLABORATIONS {
+        uuid id PK
+    }
+    USERS {
+        uuid id PK
+    }
     DELIVERABLES {
         uuid id PK
         uuid collaboration_id FK
@@ -322,7 +340,9 @@ Tables: `payment_obligations`, `payment_attempts`, `provider_webhook_events`.
 
 ```mermaid
 erDiagram
-    COLLABORATIONS { uuid id PK }
+    COLLABORATIONS {
+        uuid id PK
+    }
     PAYMENT_OBLIGATIONS {
         uuid id PK
         uuid collaboration_id FK_UK
@@ -369,7 +389,9 @@ Tables: `notifications`, `audit_events`, `outbox_events`.
 
 ```mermaid
 erDiagram
-    USERS { uuid id PK }
+    USERS {
+        uuid id PK
+    }
     NOTIFICATIONS {
         uuid id PK
         uuid user_id FK
