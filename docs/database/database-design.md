@@ -1,0 +1,984 @@
+# Creator Commerce Platform — Database Design
+
+> **Document status:** Consolidated MVP database-design draft for review  
+> **Database:** PostgreSQL  
+> **Persistence:** Spring Data JPA / Hibernate  
+> **Schema management:** Flyway  
+> **Primary key strategy:** UUID  
+> **Last updated:** 1 November 2026
+
+---
+
+## 1. Purpose
+
+This document is the master reference for the Creator Commerce Platform database. It consolidates the agreed MVP modules, entities, relationships, constraints, and important business rules.
+
+The database supports the end-to-end marketplace workflow:
+
+1. Account registration and profile creation.
+2. Creator and business verification.
+3. Campaign creation, moderation, and publication.
+4. Creator applications.
+5. Collaboration creation and offer negotiation.
+6. Mutual offer acceptance and campaign-budget commitment.
+7. Payment collection through Razorpay Checkout test mode.
+8. Deliverable submission, review, and revision.
+9. Basic dispute recording.
+10. Reviews and platform notifications.
+11. Audit history and reliable background processing.
+
+This is a design specification. It is not a Flyway migration or a JPA implementation.
+
+## 2. MVP design principles
+
+- Use UUID primary keys for application entities.
+- Use foreign keys and database constraints to protect referential integrity.
+- Use `TIMESTAMPTZ` for event timestamps and `DATE` for date-only business fields.
+- Store money as integer minor units. For INR, `10000` represents ₹100.00.
+- Store a three-letter currency code with every monetary amount.
+- Store uploaded files in private object storage; store only file metadata and storage keys in PostgreSQL.
+- Use JSONB only for data that is intentionally flexible or represents a snapshot/event payload.
+- Use Flyway as the source of truth for schema changes.
+- Configure Hibernate with `ddl-auto=validate`; Hibernate must not create or modify the production schema.
+- Enforce important state changes and multi-row business operations in transactional service methods.
+- Do not store passwords, payment credentials, API secrets, or sensitive document contents in logs or JSON metadata.
+- Keep the MVP modular and extensible. Do not introduce infrastructure or speculative tables without an MVP requirement.
+
+## 3. Technology decisions
+
+| Concern | MVP decision |
+|---|---|
+| Relational database | PostgreSQL |
+| Backend persistence | Spring Data JPA / Hibernate |
+| Schema migrations | Flyway |
+| Primary keys | UUID |
+| Flexible structured fields | JSONB where justified |
+| Money representation | BIGINT minor units + currency |
+| Timestamps | TIMESTAMPTZ |
+| File storage | Private object storage; database stores references |
+| Background processing | PostgreSQL-backed worker using the outbox table |
+| Message broker | RabbitMQ deferred |
+| Payment integration | Razorpay Checkout test mode |
+| Creator payout | Manual/outside the platform; no automated payout in MVP |
+
+## 4. MVP module and table inventory
+
+The consolidated design contains **25 core tables**, including the reviews table required by the agreed double-blind review workflow.
+
+| Module | Tables | Count |
+|---|---|---:|
+| 1. Identity and Profiles | `users`, `creator_profiles`, `business_profiles`, `creator_platform_profiles`, `creator_portfolio_items` | 5 |
+| 2. Verification | `verification_applications`, `verification_documents`, `verification_decisions` | 3 |
+| 3. Campaigns and Applications | `campaigns`, `applications` | 2 |
+| 4. Collaborations and Negotiations | `collaborations`, `offer_versions`, `offer_acceptances` | 3 |
+| 5. Deliverables, Revisions, Disputes, and Reviews | `deliverables`, `deliverable_submissions`, `deliverable_files`, `revision_requests`, `disputes`, `reviews` | 6 |
+| 6. Payments | `payment_obligations`, `payment_attempts`, `provider_webhook_events` | 3 |
+| 7. Platform Operations | `notifications`, `audit_events`, `outbox_events` | 3 |
+| **Total** | | **25** |
+
+### Deliberately deferred tables and capabilities
+
+The following are not part of the MVP schema unless a concrete implementation need is identified:
+
+- `campaign_criteria` as a separate table; initial campaign requirements can be represented in the campaign fields selected for the MVP.
+- `collaboration_messages` and full chat infrastructure.
+- Refund records and automated refund processing.
+- Fee policies, platform commission, and transaction breakdowns.
+- Creator wallets, escrow, split settlement, and automated payouts.
+- Multi-seat business organizations and team memberships.
+- Advanced dispute evidence, investigation, adjudication, and escalation tables.
+- AI matching and social-media analytics integration tables.
+- RabbitMQ-specific infrastructure.
+
+## 5. Module 1 — Identity and Profiles
+
+### 5.1 `users`
+
+Stores shared account and authentication information.
+
+| Column | PostgreSQL type | Rules / purpose |
+|---|---|---|
+| `id` | UUID | Primary key |
+| `full_name` | VARCHAR(150) | NOT NULL |
+| `email` | VARCHAR(320) | NOT NULL; unique case-insensitively |
+| `password_hash` | VARCHAR(255) | NOT NULL; password hash only |
+| `role` | VARCHAR(30) | NOT NULL; `CREATOR`, `BUSINESS_OWNER`, `ADMIN` |
+| `is_active` | BOOLEAN | NOT NULL; default TRUE |
+| `email_verified` | BOOLEAN | NOT NULL; default FALSE |
+| `created_at` | TIMESTAMPTZ | NOT NULL |
+| `updated_at` | TIMESTAMPTZ | NOT NULL |
+
+**Constraints and indexes**
+
+- Unique index on `LOWER(email)` so differently cased versions of the same email cannot register separately.
+- CHECK constraint limiting `role` to the three MVP roles.
+- Index on `role` if role-based administration queries require it.
+- Passwords must be hashed with an appropriate password-hashing algorithm. Never store a plaintext password.
+
+### 5.2 `creator_profiles`
+
+Stores creator-specific profile information.
+
+| Column | PostgreSQL type | Rules / purpose |
+|---|---|---|
+| `id` | UUID | Primary key |
+| `user_id` | UUID | NOT NULL; UNIQUE FK to `users.id` |
+| `username` | VARCHAR(60) | NOT NULL; unique public username |
+| `bio` | TEXT | Nullable |
+| `profile_image_url` | TEXT | Nullable; public or controlled media reference |
+| `location` | VARCHAR(255) | Nullable |
+| `primary_category` | VARCHAR(100) | Nullable |
+| `created_at` | TIMESTAMPTZ | NOT NULL |
+| `updated_at` | TIMESTAMPTZ | NOT NULL |
+
+**Constraints and indexes**
+
+- `user_id` is unique: one creator profile per user.
+- `username` is unique; normalize case consistently.
+- The owning user must have role `CREATOR`. Enforce this in the account/profile creation transaction; a database trigger or equivalent structural enforcement can be considered if required.
+
+### 5.3 `business_profiles`
+
+Stores business-specific information.
+
+| Column | PostgreSQL type | Rules / purpose |
+|---|---|---|
+| `id` | UUID | Primary key |
+| `user_id` | UUID | NOT NULL; UNIQUE FK to `users.id` |
+| `business_name` | VARCHAR(200) | NOT NULL |
+| `description` | TEXT | Nullable |
+| `website_url` | TEXT | Nullable |
+| `logo_url` | TEXT | Nullable |
+| `industry` | VARCHAR(100) | Nullable |
+| `location` | VARCHAR(255) | Nullable |
+| `created_at` | TIMESTAMPTZ | NOT NULL |
+| `updated_at` | TIMESTAMPTZ | NOT NULL |
+
+**Constraints and indexes**
+
+- `user_id` is unique: one business profile per user in the MVP.
+- The owning user must have role `BUSINESS_OWNER`. Enforce this in the account/profile creation transaction.
+- Multi-seat organizations and multiple business profiles per account are deferred.
+
+### 5.4 `creator_platform_profiles`
+
+Stores a creator's external social-media accounts. A creator may add multiple accounts on the same platform.
+
+| Column | PostgreSQL type | Rules / purpose |
+|---|---|---|
+| `id` | UUID | Primary key |
+| `creator_profile_id` | UUID | NOT NULL; FK to `creator_profiles.id` |
+| `platform` | VARCHAR(40) | NOT NULL; e.g. `INSTAGRAM`, `YOUTUBE` |
+| `platform_username` | VARCHAR(150) | NOT NULL |
+| `profile_url` | TEXT | NOT NULL |
+| `follower_count` | BIGINT | Nullable; must be non-negative |
+| `is_verified` | BOOLEAN | NOT NULL; default FALSE; external platform verification indicator |
+| `created_at` | TIMESTAMPTZ | NOT NULL |
+| `updated_at` | TIMESTAMPTZ | NOT NULL |
+
+**Constraints and indexes**
+
+- Unique `(creator_profile_id, platform, platform_username)`; normalize platform usernames consistently.
+- CHECK `follower_count IS NULL OR follower_count >= 0`.
+- Index on `creator_profile_id`.
+- Follower count is a snapshot and may be updated. Automated social-platform analytics are deferred.
+
+### 5.5 `creator_portfolio_items`
+
+Stores a creator's previous work and portfolio references.
+
+| Column | PostgreSQL type | Rules / purpose |
+|---|---|---|
+| `id` | UUID | Primary key |
+| `creator_profile_id` | UUID | NOT NULL; FK to `creator_profiles.id` |
+| `title` | VARCHAR(200) | NOT NULL |
+| `description` | TEXT | Nullable |
+| `media_url` | TEXT | Nullable; media reference |
+| `project_url` | TEXT | Nullable |
+| `created_at` | TIMESTAMPTZ | NOT NULL |
+
+**Indexes**
+
+- Index on `creator_profile_id`.
+
+## 6. Module 2 — Creator and Business Verification
+
+### 6.1 `verification_applications`
+
+Stores each verification submission. Re-submissions create new application rows so prior attempts and decisions remain available.
+
+| Column | PostgreSQL type | Rules / purpose |
+|---|---|---|
+| `id` | UUID | Primary key |
+| `user_id` | UUID | NOT NULL; FK to `users.id` |
+| `account_type` | VARCHAR(20) | NOT NULL; `CREATOR` or `BUSINESS` |
+| `previous_application_id` | UUID | Nullable self-FK to `verification_applications.id` |
+| `status` | VARCHAR(30) | NOT NULL; `PENDING`, `APPROVED`, `REJECTED`, `NEEDS_CHANGES` |
+| `submitted_at` | TIMESTAMPTZ | NOT NULL |
+| `reviewed_at` | TIMESTAMPTZ | Nullable; latest decision time |
+| `created_at` | TIMESTAMPTZ | NOT NULL |
+| `updated_at` | TIMESTAMPTZ | NOT NULL |
+
+**Constraints and indexes**
+
+- CHECK `account_type` is `CREATOR` or `BUSINESS`.
+- CHECK `status` is one of the listed states.
+- Partial unique index on `user_id` where `status = 'PENDING'`: at most one pending application per user.
+- Index on `(user_id, created_at DESC)`.
+- `previous_application_id` links a re-submission to the preceding application.
+- A user may submit a new application after `REJECTED` or `NEEDS_CHANGES`. A user with an `APPROVED` application cannot submit another through the normal MVP workflow.
+- Only creator and business-owner accounts may apply; `account_type` must match the user's role/profile.
+
+### 6.2 `verification_documents`
+
+Stores metadata and private-storage references for evidence files.
+
+| Column | PostgreSQL type | Rules / purpose |
+|---|---|---|
+| `id` | UUID | Primary key |
+| `verification_application_id` | UUID | NOT NULL; FK to `verification_applications.id` |
+| `document_type` | VARCHAR(60) | NOT NULL |
+| `file_name` | VARCHAR(255) | NOT NULL |
+| `object_key` | TEXT | NOT NULL; private object-storage key |
+| `content_type` | VARCHAR(150) | NOT NULL |
+| `size_bytes` | BIGINT | NOT NULL; must be positive |
+| `uploaded_at` | TIMESTAMPTZ | NOT NULL |
+
+**Constraints and indexes**
+
+- CHECK `size_bytes > 0`.
+- Index on `verification_application_id`.
+- Uploaded verification documents must be private and accessible only to authorized users and administrators.
+- Do not store document bytes or sensitive document contents in this table.
+
+### 6.3 `verification_decisions`
+
+Stores administrator decisions. Each review decision is preserved as a separate row.
+
+| Column | PostgreSQL type | Rules / purpose |
+|---|---|---|
+| `id` | UUID | Primary key |
+| `verification_application_id` | UUID | NOT NULL; FK to `verification_applications.id` |
+| `reviewed_by_user_id` | UUID | NOT NULL; FK to `users.id` |
+| `decision` | VARCHAR(30) | NOT NULL; `APPROVED`, `REJECTED`, `NEEDS_CHANGES` |
+| `remarks` | TEXT | Nullable |
+| `created_at` | TIMESTAMPTZ | NOT NULL |
+
+**Constraints and indexes**
+
+- Index on `(verification_application_id, created_at)`.
+- Only an `ADMIN` may create a decision; enforce through service authorization and transactional validation.
+- The application status must reflect the latest valid decision.
+- Previous decisions must not be overwritten.
+
+## 7. Module 3 — Campaigns and Applications
+
+### 7.1 `campaigns`
+
+Stores campaigns created by business owners.
+
+| Column | PostgreSQL type | Rules / purpose |
+|---|---|---|
+| `id` | UUID | Primary key |
+| `business_profile_id` | UUID | NOT NULL; FK to `business_profiles.id` |
+| `title` | VARCHAR(200) | NOT NULL |
+| `description` | TEXT | NOT NULL |
+| `category` | VARCHAR(100) | NOT NULL |
+| `budget_minor` | BIGINT | NOT NULL; positive total campaign budget in minor units |
+| `currency` | CHAR(3) | NOT NULL; ISO currency code |
+| `max_creators` | INTEGER | NOT NULL; positive |
+| `start_date` | DATE | NOT NULL |
+| `end_date` | DATE | NOT NULL; on or after start date |
+| `status` | VARCHAR(30) | NOT NULL; campaign lifecycle |
+| `created_at` | TIMESTAMPTZ | NOT NULL |
+| `updated_at` | TIMESTAMPTZ | NOT NULL |
+| `published_at` | TIMESTAMPTZ | Nullable; set when published |
+
+**Campaign statuses**
+
+- `DRAFT`
+- `SUBMITTED_FOR_REVIEW`
+- `PUBLISHED`
+- `NEEDS_CHANGES`
+- `PAUSED`
+- `CLOSED`
+
+**Constraints and indexes**
+
+- CHECK `budget_minor > 0`.
+- CHECK `max_creators > 0`.
+- CHECK `end_date >= start_date`.
+- Index on `(status, created_at DESC)` for campaign discovery/moderation.
+- Index on `business_profile_id`.
+- Only verified/eligible businesses may submit campaigns for review, according to the verification policy.
+- Every campaign must receive administrator approval before it becomes `PUBLISHED`.
+- Only `PUBLISHED` campaigns accept new applications.
+- `PAUSED` and `CLOSED` campaigns do not accept new applications.
+- A campaign can be paused and later republished through an authorized transition.
+- Campaign budget means total confirmed commitments, not only payments already captured.
+- Cancellation must update the collaboration status and release capacity in the same transaction.
+
+Campaign capacity calculation
+- CONFIRMED, IN_PROGRESS, and COMPLETED collaborations count towards the campaign's committed budget and creator limit.
+- CANCELLED collaborations do not count towards either limit.
+- The committed amount is taken from the mutually accepted offer version.
+- When a collaboration is cancelled, its committed budget and creator slot are released.
+- Cancellation and capacity release must happen in the same database transaction.
+- New confirmations must check both limits atomically to prevent overbooking.
+### 7.2 `applications`
+
+Stores creator applications to campaigns.
+
+| Column | PostgreSQL type | Rules / purpose |
+|---|---|---|
+| `id` | UUID | Primary key |
+| `campaign_id` | UUID | NOT NULL; FK to `campaigns.id` |
+| `creator_profile_id` | UUID | NOT NULL; FK to `creator_profiles.id` |
+| `proposed_amount_minor` | BIGINT | NOT NULL; positive proposed amount |
+| `currency` | CHAR(3) | NOT NULL |
+| `proposal_message` | TEXT | Nullable |
+| `status` | VARCHAR(20) | NOT NULL; `PENDING`, `ACCEPTED`, `REJECTED`, `WITHDRAWN` |
+| `applied_at` | TIMESTAMPTZ | NOT NULL |
+| `updated_at` | TIMESTAMPTZ | NOT NULL |
+
+**Constraints and indexes**
+
+- Unique `(campaign_id, creator_profile_id)`: one application per creator per campaign.
+- CHECK `proposed_amount_minor > 0`.
+- Index on `(campaign_id, status, applied_at)`.
+- Index on `(creator_profile_id, applied_at DESC)`.
+- Application currency must match the campaign currency.
+- Only the business owner of the campaign can accept or reject the application.
+- The creator can withdraw their pending application.
+- Application acceptance starts negotiation; it does not confirm the collaboration.
+- The business cannot directly change the creator's proposed amount while accepting/rejecting. Offer negotiation is a separate workflow.
+- The campaign must be `PUBLISHED` when the application is submitted.
+
+## 8. Module 4 — Collaborations and Negotiations
+
+### 8.1 `collaborations`
+
+Created immediately when a business accepts an application. Its initial status is `NEGOTIATING`.
+
+| Column                     | PostgreSQL type | Rules / purpose |
+|----------------------------|---|---|
+| `id`                       | UUID | Primary key |
+| `application_id`           | UUID | NOT NULL; UNIQUE FK to `applications.id` |
+| `creator_profile_id`       | UUID | NOT NULL; FK to `creator_profiles.id` |
+| `business_profile_id`      | UUID | NOT NULL; FK to `business_profiles.id` |
+| `status`                   | VARCHAR(30) | NOT NULL; collaboration lifecycle |
+| `current_offer_version_id` | UUID | Nullable FK to `offer_versions.id`; current negotiation version |
+| `confirmed_at`             | TIMESTAMPTZ | Nullable |
+| `completed_at`             | TIMESTAMPTZ | Nullable |
+| `created_at`               | TIMESTAMPTZ | NOT NULL |
+| `updated_at`               | TIMESTAMPTZ | NOT NULL |
+| `reviews_reveal_at`         | TIMESTAMPTZ | Nullable; deadline after which submitted reviews become visible
+
+**Collaboration statuses**
+
+- `NEGOTIATING`
+- `CONFIRMED`
+- `IN_PROGRESS`
+- `COMPLETED`
+- `CANCELLED`
+
+**Constraints and indexes**
+
+- Unique `application_id`: at most one collaboration per application.
+- Index on `(creator_profile_id, status)`.
+- Index on `(business_profile_id, status)`.
+- The stored creator and business profiles must match the accepted application and the business that owns its campaign. This cross-table invariant must be enforced with a suitable composite-FK design or database trigger, and also validated in the transactional application service. Do not rely only on client input.
+- `current_offer_version_id` is nullable until the first offer is created.
+- The collaboration is created when the application becomes `ACCEPTED`, not when the first offer is sent.
+- The campaign is reached through `collaborations -> applications -> campaigns`; `campaign_id` is intentionally not duplicated in this table.
+
+### 8.2 `offer_versions`
+
+Stores every initial offer and counteroffer as a separate version. The negotiated terms of an existing version are immutable.
+
+| Column | PostgreSQL type | Rules / purpose |
+|---|---|---|
+| `id` | UUID | Primary key |
+| `collaboration_id` | UUID | NOT NULL; FK to `collaborations.id` |
+| `version_number` | INTEGER | NOT NULL; sequential within collaboration |
+| `parent_version_id` | UUID | Nullable self-FK to preceding offer version |
+| `created_by_user_id` | UUID | NOT NULL; FK to `users.id` |
+| `amount_minor` | BIGINT | NOT NULL; positive amount |
+| `currency` | CHAR(3) | NOT NULL |
+| `deliverables_snapshot` | JSONB | NOT NULL; proposed deliverable terms snapshot |
+| `start_date` | DATE | Nullable if not agreed at offer time |
+| `due_date` | DATE | Nullable if not agreed at offer time |
+| `revision_limit` | INTEGER | NOT NULL; MVP maximum 2 |
+| `usage_rights` | TEXT | Nullable |
+| `payment_terms` | TEXT | Nullable |
+| `expires_at` | TIMESTAMPTZ | NOT NULL; default seven calendar days after creation |
+| `created_at` | TIMESTAMPTZ | NOT NULL |
+
+**Constraints and indexes**
+
+- Unique `(collaboration_id, version_number)`.
+- CHECK `amount_minor > 0`.
+- CHECK `revision_limit BETWEEN 0 AND 2`.
+- Index on `(collaboration_id, version_number DESC)`.
+- The parent offer, if present, must belong to the same collaboration.
+- Either participant may initiate an offer or counteroffer.
+- The creator's application price may be used to prefill an initial proposal.
+- A new proposal creates a new row and points to the previous version through `parent_version_id`.
+- The collaboration's `current_offer_version_id` points to the current version.
+- Offer terms are immutable after insertion. A new proposal must create a new version.
+- The current offer expires seven calendar days after creation by default. Expired offers cannot be accepted; a new version may be created.
+- A superseded version cannot be accepted.
+- Offer lifecycle (current, superseded, expired, mutually accepted) can be derived from the current-version pointer, `expires_at`, and acceptance rows. Avoid maintaining a mutable status that can conflict with those facts unless a later implementation need justifies it.
+- `deliverables_snapshot` is the source of agreed deliverable terms when the offer is mutually accepted.
+- collaborations.current_offer_version_id must reference an offer version belonging to that same collaboration.
+- offer_versions.created_by_user_id must belong to either the creator or business owner participating in that collaboration.
+
+### 8.3 `offer_acceptances`
+
+Stores each participant's explicit acceptance of a particular offer version.
+
+| Column | PostgreSQL type | Rules / purpose |
+|---|---|---|
+| `id` | UUID | Primary key |
+| `offer_version_id` | UUID | NOT NULL; FK to `offer_versions.id` |
+| `user_id` | UUID | NOT NULL; FK to `users.id` |
+| `accepted_at` | TIMESTAMPTZ | NOT NULL |
+
+**Constraints and indexes**
+
+- Unique `(offer_version_id, user_id)`.
+- Index on `offer_version_id`.
+- `user_id` is the actual user who accepted the offer: it can be the creator's user account or the business owner's user account.
+- The accepting user must be one of the two participants in the collaboration.
+- Both participants must accept the exact same current offer version.
+- An acceptance of an older version does not count toward confirmation of a newer version.
+- The offer must not be expired or superseded when accepted.
+- The second valid acceptance triggers the confirmation transaction and campaign-budget check.
+
+### 8.4 Confirmation and campaign-budget transaction
+
+When the second participant accepts the current offer, the backend must perform the confirmation operation transactionally:
+
+1. Lock the relevant campaign row (or use an equivalent serializable/atomic reservation strategy).
+2. Verify that the application is accepted and the collaboration is still negotiating.
+3. Verify that the offer is the current version and has not expired.
+4. Verify that both participants accepted that exact offer version.
+5. Calculate existing confirmed commitments for the campaign.
+6. Check that the new commitment will not exceed `campaigns.budget_minor` and that `max_creators` is not exceeded.
+7. Confirm the collaboration and record `confirmed_at`.
+8. Create the one payment obligation using the accepted offer amount and currency.
+
+If any check fails, the transaction must roll back. Pending negotiations do not reserve campaign budget. If payment later fails, the commitment remains until the collaboration is cancelled or another agreed cleanup policy is implemented.
+
+## 9. Module 5 — Deliverables, Revisions, Disputes, and Reviews
+
+### 9.1 `deliverables`
+
+Stores each agreed work item in a collaboration. One collaboration can contain multiple deliverables.
+
+| Column | PostgreSQL type | Rules / purpose |
+|---|---|---|
+| `id` | UUID | Primary key |
+| `collaboration_id` | UUID | NOT NULL; FK to `collaborations.id` |
+| `title` | VARCHAR(200) | NOT NULL |
+| `description` | TEXT | Nullable |
+| `revision_limit` | INTEGER | NOT NULL; copied from accepted offer; maximum 2 in MVP |
+| `created_at` | TIMESTAMPTZ | NOT NULL |
+| `updated_at` | TIMESTAMPTZ | NOT NULL |
+
+**Constraints and indexes**
+
+- CHECK `revision_limit BETWEEN 0 AND 2`.
+- Index on `collaboration_id`.
+- Create deliverable rows from the mutually accepted offer's `deliverables_snapshot`.
+- The accepted offer remains the source of agreed terms.
+- The revision limit is stored per deliverable so the agreed limit is explicit for each work item.
+
+### 9.2 `deliverable_submissions`
+
+Stores the initial submission and every resubmission as separate versioned records.
+
+| Column | PostgreSQL type | Rules / purpose |
+|---|---|---|
+| `id` | UUID | Primary key |
+| `deliverable_id` | UUID | NOT NULL; FK to `deliverables.id` |
+| `submitted_by_user_id` | UUID | NOT NULL; FK to `users.id` |
+| `version_number` | INTEGER | NOT NULL; starts at 1 |
+| `status` | VARCHAR(30) | NOT NULL; submission lifecycle |
+| `submission_note` | TEXT | Nullable |
+| `submitted_at` | TIMESTAMPTZ | NOT NULL |
+| `review_due_at` | TIMESTAMPTZ | NOT NULL; five calendar days after submission |
+| `grace_period_ends_at` | TIMESTAMPTZ | NOT NULL; seven calendar days after submission |
+| `reviewed_at` | TIMESTAMPTZ | Nullable |
+| `created_at` | TIMESTAMPTZ | NOT NULL |
+
+**Submission statuses**
+
+- `SUBMITTED`
+- `REVISION_REQUESTED`
+- `APPROVED`
+- `AUTO_APPROVED`
+
+**Constraints and indexes**
+
+- Unique `(deliverable_id, version_number)`.
+- CHECK `version_number >= 1`.
+- CHECK `grace_period_ends_at >= review_due_at`.
+- Index on `(deliverable_id, version_number DESC)`.
+- Index on `(status, grace_period_ends_at)` for scheduled review processing.
+- Only the creator participating in the collaboration may submit the deliverable.
+- Initial submission is version 1 and does not count as a revision.
+- A revision resubmission creates the next version; previous versions are retained.
+- The business owner participating in the collaboration is the only party who can approve or request revisions.
+- The business has five calendar days for review, followed by a two-calendar-day grace period.
+- A reminder is due on day 3.
+- If no review or dispute occurs by the end of day 7, the submission may become `AUTO_APPROVED`.
+- An open applicable dispute pauses automatic approval.
+- A new submission starts its own review and grace-period clock.
+
+### 9.3 `deliverable_files`
+
+Stores metadata and private-storage references for files attached to a submission.
+
+| Column | PostgreSQL type | Rules / purpose |
+|---|---|---|
+| `id` | UUID | Primary key |
+| `submission_id` | UUID | NOT NULL; FK to `deliverable_submissions.id` |
+| `object_key` | TEXT | NOT NULL; private object-storage key |
+| `file_name` | VARCHAR(255) | NOT NULL |
+| `content_type` | VARCHAR(150) | NOT NULL |
+| `size_bytes` | BIGINT | NOT NULL; positive |
+| `created_at` | TIMESTAMPTZ | NOT NULL |
+
+**Constraints and indexes**
+
+- CHECK `size_bytes > 0`.
+- Index on `submission_id`.
+- File access must be authorized; do not expose private object-storage keys as public access controls.
+
+### 9.4 `revision_requests`
+
+Stores business feedback requesting changes to a particular submission.
+
+| Column | PostgreSQL type | Rules / purpose |
+|---|---|---|
+| `id` | UUID | Primary key |
+| `submission_id` | UUID | NOT NULL; FK to `deliverable_submissions.id` |
+| `requested_by_user_id` | UUID | NOT NULL; FK to `users.id` |
+| `feedback` | TEXT | NOT NULL |
+| `created_at` | TIMESTAMPTZ | NOT NULL |
+
+**Constraints and indexes**
+
+- Unique `submission_id`: at most one revision request for a submission version.
+- Index on `submission_id`.
+- Only the business owner participating in the collaboration may request a revision.
+- The request must refer to a submission that is awaiting business review.
+- The number of revision requests for a deliverable cannot exceed its `revision_limit`; enforce transactionally.
+- In the MVP, the maximum configured revision limit is 2. Exceptional extra revisions require a future administrative process.
+
+### 9.5 `disputes`
+
+Stores a basic dispute record. Both the creator and business owner participating in a collaboration may raise one.
+
+| Column | PostgreSQL type | Rules / purpose |
+|---|---|---|
+| `id` | UUID | Primary key |
+| `collaboration_id` | UUID | NOT NULL; FK to `collaborations.id` |
+| `deliverable_submission_id` | UUID | NOT NULL; FK to `deliverable_submissions.id` |
+| `raised_by_user_id` | UUID | NOT NULL; FK to `users.id` |
+| `reason` | VARCHAR(150) | NOT NULL |
+| `description` | TEXT | NOT NULL |
+| `status` | VARCHAR(20) | NOT NULL; `OPEN`, `CLOSED` |
+| `created_at` | TIMESTAMPTZ | NOT NULL |
+| `closed_at` | TIMESTAMPTZ | Nullable |
+
+**Constraints and indexes**
+
+- CHECK `status IN ('OPEN', 'CLOSED')`.
+- Index on `(collaboration_id, status)`.
+- The referenced submission must belong to a deliverable in the same collaboration.
+- The raising user must be either the creator or business participant in the collaboration.
+- An open dispute pauses automatic approval for the affected submission.
+- MVP scope is limited to recording the dispute and its open/closed state. Investigation, evidence workflow, automated resolution, and admin adjudication are deferred.
+
+### 9.6 `reviews`
+
+Stores post-collaboration reviews between the two participants.
+
+| Column | PostgreSQL type | Rules / purpose |
+|---|---|---|
+| `id` | UUID | Primary key |
+| `collaboration_id` | UUID | NOT NULL; FK to `collaborations.id` |
+| `reviewer_user_id` | UUID | NOT NULL; FK to `users.id` |
+| `reviewee_user_id` | UUID | NOT NULL; FK to `users.id` |
+| `rating` | SMALLINT | NOT NULL; 1–5 |
+| `comment` | TEXT | Nullable |
+| `created_at` | TIMESTAMPTZ | NOT NULL |
+
+**Constraints and indexes**
+
+- Unique `(collaboration_id, reviewer_user_id)`: one review per participant per collaboration.
+- CHECK `rating BETWEEN 1 AND 5`.
+- CHECK `reviewer_user_id <> reviewee_user_id`.
+- Index on `(reviewee_user_id, created_at DESC)`.
+- Only the two participants can review each other.
+- Reviews are double-blind: a review is visible when both participants have submitted their reviews or when the reveal deadline expires.
+- The reveal deadline should be stored once per collaboration (for example, `reviews_reveal_at` on `collaborations`) rather than duplicated on every review.
+- A reviewer cannot edit a review based on seeing the other participant's review. Review editing policy should be restricted after submission.
+- Reviews can only be submitted after the collaboration reaches COMPLETED. The reviewer and reviewee must be the two participants in that collaboration.
+## 10. Module 6 — Payments
+
+### 10.1 `payment_obligations`
+
+Represents the one full-amount payment due for a confirmed collaboration.
+
+| Column | PostgreSQL type | Rules / purpose |
+|---|---|---|
+| `id` | UUID | Primary key |
+| `collaboration_id` | UUID | NOT NULL; UNIQUE FK to `collaborations.id` |
+| `amount_minor` | BIGINT | NOT NULL; positive amount in minor units |
+| `currency` | CHAR(3) | NOT NULL |
+| `status` | VARCHAR(20) | NOT NULL; `PENDING`, `PAID`, `CANCELLED` |
+| `created_at` | TIMESTAMPTZ | NOT NULL |
+| `updated_at` | TIMESTAMPTZ | NOT NULL |
+| `paid_at` | TIMESTAMPTZ | Nullable |
+
+**Constraints and indexes**
+
+- Unique `collaboration_id`: one payment obligation per collaboration.
+- CHECK `amount_minor > 0`.
+- Amount and currency are derived on the backend from the mutually accepted offer.
+- The frontend must not determine or override the payable amount.
+- Failed attempts do not cancel or erase the obligation.
+- An obligation becomes `PAID` only after a verified captured payment.
+
+### 10.2 `payment_attempts`
+
+Stores each attempt to fulfil a payment obligation. One obligation can have multiple attempts.
+
+| Column | PostgreSQL type | Rules / purpose |
+|---|---|---|
+| `id` | UUID | Primary key |
+| `payment_obligation_id` | UUID | NOT NULL; FK to `payment_obligations.id` |
+| `provider` | VARCHAR(30) | NOT NULL; MVP value `RAZORPAY` |
+| `provider_order_id` | VARCHAR(150) | Nullable; unique when present |
+| `provider_payment_id` | VARCHAR(150) | Nullable; unique when present |
+| `amount_minor` | BIGINT | NOT NULL; positive |
+| `currency` | CHAR(3) | NOT NULL |
+| `status` | VARCHAR(20) | NOT NULL; attempt lifecycle |
+| `failure_reason` | TEXT | Nullable |
+| `created_at` | TIMESTAMPTZ | NOT NULL |
+| `updated_at` | TIMESTAMPTZ | NOT NULL |
+
+**Payment-attempt statuses**
+
+- `CREATED`
+- `PENDING`
+- `AUTHORIZED`
+- `CAPTURED`
+- `FAILED`
+
+**Constraints and indexes**
+
+- Unique index on `provider_order_id` when not null.
+- Unique index on `provider_payment_id` when not null.
+- Index on `(payment_obligation_id, created_at DESC)`.
+- CHECK `amount_minor > 0`.
+- Only one captured attempt may satisfy an obligation. Enforce this with a partial unique index on `payment_obligation_id` for `status = 'CAPTURED'`, together with transactional provider reconciliation.
+- A payment that is only `AUTHORIZED` does not allow work to begin.
+- Only a verified `CAPTURED` attempt can mark the obligation `PAID` and allow the collaboration to enter `IN_PROGRESS`.
+
+### 10.3 `provider_webhook_events`
+
+Stores webhook events received from the payment provider for idempotent processing.
+
+| Column | PostgreSQL type | Rules / purpose |
+|---|---|---|
+| `id` | UUID | Primary key |
+| `provider` | VARCHAR(30) | NOT NULL; `RAZORPAY` in MVP |
+| `provider_event_id` | VARCHAR(200) | NOT NULL; provider event identifier |
+| `payment_attempt_id` | UUID | Nullable FK to `payment_attempts.id`; may be unresolved on receipt |
+| `event_type` | VARCHAR(120) | NOT NULL |
+| `payload` | JSONB | NOT NULL; event payload after secure receipt |
+| `processing_status` | VARCHAR(20) | NOT NULL; `RECEIVED`, `PROCESSED`, `FAILED` |
+| `received_at` | TIMESTAMPTZ | NOT NULL |
+| `processed_at` | TIMESTAMPTZ | Nullable |
+| `processing_error` | TEXT | Nullable |
+
+**Constraints and indexes**
+
+- Unique `(provider, provider_event_id)`.
+- Index on `(processing_status, received_at)`.
+- Index on `payment_attempt_id`.
+- Verify the provider signature using the raw request body before trusting the event.
+- Process events idempotently. Duplicate events must not duplicate payment effects.
+- Handle out-of-order events without incorrectly moving a payment backward.
+- Reconcile ambiguous payment states with the provider; do not infer payment status from a missing webhook.
+- Do not store card details, UPI credentials, secrets, or webhook signing secrets.
+
+### 10.4 Payment boundary
+
+- MVP demonstrates Razorpay Checkout in test mode.
+- This is payment collection integration, not escrow or a guarantee of creator funds.
+- The platform does not hold a creator wallet or automatically transfer money to creators.
+- Creator payout is manual/outside the platform initially.
+- No milestone payments, split settlement, automated payout, or full refund workflow in MVP.
+- Payment state and collaboration state remain separate.
+
+## 11. Module 7 — Platform Operations
+
+### 11.1 `notifications`
+
+Stores in-app notifications for users.
+
+| Column | PostgreSQL type | Rules / purpose |
+|---|---|---|
+| `id` | UUID | Primary key |
+| `user_id` | UUID | NOT NULL; FK to `users.id` |
+| `type` | VARCHAR(80) | NOT NULL; notification category |
+| `title` | VARCHAR(200) | NOT NULL |
+| `message` | TEXT | NOT NULL |
+| `reference_type` | VARCHAR(80) | Nullable; related entity type |
+| `reference_id` | UUID | Nullable; related entity ID |
+| `is_read` | BOOLEAN | NOT NULL; default FALSE |
+| `created_at` | TIMESTAMPTZ | NOT NULL |
+| `read_at` | TIMESTAMPTZ | Nullable |
+
+**Indexes and rules**
+
+- Index on `(user_id, is_read, created_at DESC)`.
+- Notifications are user-facing and may be marked read.
+- MVP includes in-app notifications.
+- Email and push notifications are deferred.
+- `reference_type` and `reference_id` form a polymorphic reference; they are not a conventional foreign key. Validate referenced resources in application code.
+
+### 11.2 `audit_events`
+
+Stores important user and system actions for traceability.
+
+| Column | PostgreSQL type | Rules / purpose |
+|---|---|---|
+| `id` | UUID | Primary key |
+| `actor_user_id` | UUID | Nullable FK to `users.id`; null for system actions |
+| `action` | VARCHAR(120) | NOT NULL |
+| `entity_type` | VARCHAR(80) | NOT NULL |
+| `entity_id` | UUID | NOT NULL |
+| `metadata` | JSONB | Nullable; non-sensitive additional details |
+| `ip_address` | INET | Nullable |
+| `created_at` | TIMESTAMPTZ | NOT NULL |
+
+**Indexes and rules**
+
+- Index on `(entity_type, entity_id, created_at DESC)`.
+- Index on `(actor_user_id, created_at DESC)`.
+- Audit events are append-only through application permissions and service design.
+- Record significant actions such as verification decisions, campaign moderation, offer creation/acceptance, payment state changes, deliverable decisions, dispute creation, and collaboration status changes.
+- Do not record passwords, tokens, payment credentials, private document contents, or other secrets in `metadata`.
+- Avoid recording every page view or read operation.
+
+### 11.3 `outbox_events`
+
+Stores events in the same database transaction as the business operation that produced them. A PostgreSQL-backed worker processes pending events.
+
+| Column | PostgreSQL type | Rules / purpose |
+|---|---|---|
+| `id` | UUID | Primary key |
+| `event_type` | VARCHAR(120) | NOT NULL |
+| `aggregate_type` | VARCHAR(80) | NOT NULL |
+| `aggregate_id` | UUID | NOT NULL |
+| `payload` | JSONB | NOT NULL |
+| `status` | VARCHAR(20) | NOT NULL; `PENDING`, `PROCESSING`, `PROCESSED`, `FAILED` |
+| `retry_count` | INTEGER | NOT NULL; default 0 |
+| `available_at` | TIMESTAMPTZ | NOT NULL; earliest retry/processing time |
+| `locked_until` | TIMESTAMPTZ | Nullable; worker lease expiry |
+| `created_at` | TIMESTAMPTZ | NOT NULL |
+| `processed_at` | TIMESTAMPTZ | Nullable |
+| `last_error` | TEXT | Nullable |
+
+**Constraints and indexes**
+
+- CHECK `retry_count >= 0`.
+- Index on `(status, available_at, created_at)`.
+- Worker claims events safely so concurrent workers do not process the same event simultaneously.
+- Use a lease (`locked_until`) so abandoned `PROCESSING` events can be retried after a worker crash.
+- Use bounded retries/backoff and record the last error.
+- The business operation and outbox event insertion must occur in the same database transaction.
+- Event handlers must be idempotent because a worker may retry after an uncertain result.
+- MVP uses PostgreSQL polling; RabbitMQ is deferred.
+
+## 12. Cross-module relationships
+
+The following summarizes the main foreign-key relationships. The visual ER diagram will be maintained separately in `erd.md`.
+
+| Parent | Child | Relationship |
+|---|---|---|
+| `users` | `creator_profiles` | One-to-zero-or-one |
+| `users` | `business_profiles` | One-to-zero-or-one |
+| `creator_profiles` | `creator_platform_profiles` | One-to-many |
+| `creator_profiles` | `creator_portfolio_items` | One-to-many |
+| `users` | `verification_applications` | One-to-many |
+| `verification_applications` | `verification_documents` | One-to-many |
+| `verification_applications` | `verification_decisions` | One-to-many |
+| `users` | `verification_decisions` | One-to-many as reviewer |
+| `business_profiles` | `campaigns` | One-to-many |
+| `campaigns` | `applications` | One-to-many |
+| `creator_profiles` | `applications` | One-to-many |
+| `applications` | `collaborations` | One-to-zero-or-one |
+| `collaborations` | `offer_versions` | One-to-many |
+| `offer_versions` | `offer_acceptances` | One-to-many |
+| `collaborations` | `deliverables` | One-to-many |
+| `deliverables` | `deliverable_submissions` | One-to-many |
+| `deliverable_submissions` | `deliverable_files` | One-to-many |
+| `deliverable_submissions` | `revision_requests` | One-to-zero-or-one in MVP |
+| `collaborations` | `disputes` | One-to-many |
+| `deliverable_submissions` | `disputes` | One-to-many |
+| `collaborations` | `reviews` | One-to-many, at most two participant reviews |
+| `collaborations` | `payment_obligations` | One-to-zero-or-one |
+| `payment_obligations` | `payment_attempts` | One-to-many |
+| `payment_attempts` | `provider_webhook_events` | One-to-many after matching; event FK nullable |
+| `users` | `notifications` | One-to-many |
+| `users` | `audit_events` | One-to-many as actor; nullable for system actions |
+
+## 13. Important business invariants
+
+These rules must be protected by a combination of database constraints, transactional service logic, and authorization checks.
+
+### Identity and verification
+
+1. One account has one MVP role: `CREATOR`, `BUSINESS_OWNER`, or `ADMIN`.
+2. One creator profile per creator account.
+3. One business profile per business-owner account.
+4. One pending verification application per user.
+5. Rejected or `NEEDS_CHANGES` applications can be followed by a new application; history is preserved.
+6. Only administrators can record verification decisions.
+
+### Campaigns and applications
+
+7. Every campaign requires administrator approval before publication.
+8. Only published campaigns accept applications.
+9. A creator can apply only once to a campaign.
+10. Application acceptance starts negotiation; it does not confirm the collaboration.
+
+### Negotiation and budget
+
+11. One collaboration per accepted application.
+12. Either participant can initiate or counter an offer.
+13. Offer versions are immutable; every counteroffer creates a new version.
+14. An offer expires after seven calendar days by default.
+15. Both participants must accept the same current, unexpired offer version.
+16. Pending negotiations do not reserve campaign budget.
+17. Campaign budget and maximum creator count are checked atomically at mutual acceptance.
+18. If payment later fails, the confirmed commitment remains until the collaboration is cancelled or a future cleanup policy is implemented.
+
+### Deliverables and disputes
+
+19. Work starts only after the payment obligation is satisfied by verified payment capture.
+20. Each agreed deliverable has its own submission and revision history.
+21. Maximum two revision rounds per deliverable in the MVP; initial submission is not a revision.
+22. Only the business owner participating in the collaboration can approve or request revisions.
+23. Both creator and business owner can raise a dispute.
+24. A dispute is recorded with `OPEN` or `CLOSED` status; dispute resolution is future scope.
+25. An open dispute pauses automatic approval for the affected submission.
+26. Business review window is five calendar days, followed by a two-day grace period; reminder on day 3.
+27. Automatic approval occurs after the grace period only if no applicable dispute is open.
+
+### Reviews
+
+28. Each participant can submit at most one review per collaboration.
+29. Reviews are double-blind until both participants submit or the reveal deadline expires.
+30. Review visibility is controlled by the application; the review text must not be exposed early.
+
+### Payments and operations
+
+31. One full-payment obligation per collaboration.
+32. Multiple attempts may be made against one obligation.
+33. Only verified `CAPTURED` payment enables work to begin.
+34. Webhook events are signature-verified and processed idempotently.
+35. Notifications, audit events, and outbox events serve separate purposes.
+36. Outbox event insertion occurs in the same transaction as the business operation.
+37. Audit history is append-only.
+38. No escrow, wallet, automated creator payout, or RabbitMQ is included in the MVP.
+
+## 14. Transaction boundaries and concurrency-sensitive operations
+
+The following operations require explicit transactional handling:
+
+| Operation | Required protection |
+|---|---|
+| Accept application and create collaboration | Atomic status change and collaboration creation; unique `application_id` protects against duplicates |
+| Create offer version and update current pointer | Atomic insert and pointer update; prevent stale concurrent offers |
+| Accept offer | Lock/check current version, expiry, participant, and duplicate acceptance |
+| Confirm collaboration and reserve campaign budget | Lock campaign row or equivalent serializable/atomic strategy; enforce budget and creator cap |
+| Create payment obligation | Same confirmation transaction; unique collaboration FK prevents duplicates |
+| Process payment webhook | Verify signature, deduplicate provider event, update attempt and obligation atomically |
+| Request revision | Check participant, submission state, and remaining revision limit atomically |
+| Automatic approval | Lock/check submission and ensure no open applicable dispute before approval |
+| Process outbox event | Claim with a worker lease; handler must be idempotent |
+
+## 15. Indexing guidelines
+
+In addition to primary-key and unique indexes described in each table:
+
+- Index all frequently used foreign-key columns where PostgreSQL query plans and delete/update patterns warrant them.
+- Index campaign discovery by status and creation/publication time.
+- Index applications by campaign/status and creator/time.
+- Index collaborations by creator/status and business/status.
+- Index submissions by status and grace-period deadline for scheduled review checks.
+- Index notifications by user/read status/creation time.
+- Index outbox events by status and next available processing time.
+- Avoid adding indexes speculatively. Validate query patterns and execution plans as API endpoints are implemented.
+
+## 16. Data types and consistency conventions
+
+- IDs: `UUID`.
+- Money: `BIGINT` minor units, never floating-point.
+- Currency: `CHAR(3)` with a validated ISO currency code.
+- Event timestamps: `TIMESTAMPTZ`.
+- Date-only campaign/work dates: `DATE`.
+- Flexible snapshots/payloads: `JSONB`.
+- Network address: PostgreSQL `INET`.
+- Status values: `VARCHAR` plus CHECK constraints in the MVP. A PostgreSQL enum can be considered later, but CHECK constraints are easier to evolve through migrations.
+- All application-created timestamps should use a consistent UTC strategy.
+- Normalize emails and usernames consistently before uniqueness checks.
+
+## 17. Security, privacy, and retention
+
+- Enforce role authorization and resource ownership on every protected operation.
+- A valid role alone is not sufficient: verify that the user owns or participates in the requested resource.
+- Keep verification documents and deliverable files in private storage with authorized access.
+- Validate uploaded file type, size, and content as far as practical.
+- Rate-limit authentication, applications, offer actions, and other abuse-prone operations.
+- Protect state-changing endpoints against duplicate requests and race conditions.
+- Do not log secrets, password hashes, payment credentials, or sensitive document contents.
+- Retention and deletion periods for verification evidence, messages, and inactive accounts remain an open compliance decision. Do not invent retention periods in the implementation.
+
+## 18. Open implementation checks before migrations
+
+The product-level decisions below are agreed. The following technical details must be checked while producing the final ERD and before writing the first Flyway migration:
+
+1. **Collaboration participant integrity:** choose the exact composite foreign-key or trigger strategy to ensure the collaboration's creator and business match its accepted application and campaign. Validate the same rule in the transactional service.
+2. **Review reveal deadline:** Define when reviews_reveal_at is set and how the review reveal process is triggered. The deadline is stored on the collaboration and is not duplicated in individual review records.
+3. **Circular offer reference:** `collaborations.current_offer_version_id` references `offer_versions`, while `offer_versions.collaboration_id` references `collaborations`. Create the tables first and add the pointer FK in a later migration statement.
+4. **Payment capture uniqueness:** use a partial unique index or equivalent database protection so one obligation cannot be satisfied by multiple captured attempts.
+5. **Revision limit enforcement:** count revision requests under transaction/locking so concurrent requests cannot exceed the agreed limit.
+6. **Dispute/submission consistency:** ensure the referenced submission belongs to a deliverable in the same collaboration.
+7. **Role/profile consistency:** enforce that creator and business profiles are owned by users with the matching role.
+8. **Currency policy:** validate supported currency codes and ensure an application/offer/payment uses the campaign's agreed currency.
+
+These are implementation-level integrity checks, not invitations to expand the MVP scope.
+
+## 19. Next documentation and implementation steps
+
+After this document is reviewed and approved:
+
+1. Create `erd.md` with a Mermaid entity relationship diagram matching these tables and keys.
+2. Create `state-transitions.md` documenting each lifecycle, permitted actors, and transition guards.
+3. Review all three documents together and resolve the open implementation checks above.
+4. Create a dedicated database-schema implementation branch.
+5. Write the initial Flyway migration(s).
+6. Validate the schema against PostgreSQL.
+7. Implement JPA entities and repositories.
+8. Add database integration tests, preferably using PostgreSQL/Testcontainers for migration and constraint behavior.
+
+**Do not create JPA entities or Flyway migrations until the ERD and state-transition documents have been reviewed against this specification.**
