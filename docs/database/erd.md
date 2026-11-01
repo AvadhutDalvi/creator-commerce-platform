@@ -50,8 +50,8 @@ erDiagram
         string password_hash
         string role
         boolean is_active
-        timestamptz created_at
-        timestamptz updated_at
+        datetime created_at
+        datetime updated_at
     }
     CREATOR_PROFILES {
         uuid id PK
@@ -59,8 +59,8 @@ erDiagram
         string display_name
         string bio
         string location
-        timestamptz created_at
-        timestamptz updated_at
+        datetime created_at
+        datetime updated_at
     }
     BUSINESS_PROFILES {
         uuid id PK
@@ -69,8 +69,8 @@ erDiagram
         string description
         string website_url
         string location
-        timestamptz created_at
-        timestamptz updated_at
+        datetime created_at
+        datetime updated_at
     }
     CREATOR_PLATFORM_PROFILES {
         uuid id PK
@@ -78,9 +78,9 @@ erDiagram
         string platform
         string profile_url
         string handle
-        bigint follower_count
-        timestamptz created_at
-        timestamptz updated_at
+        integer follower_count
+        datetime created_at
+        datetime updated_at
     }
     CREATOR_PORTFOLIO_ITEMS {
         uuid id PK
@@ -88,7 +88,7 @@ erDiagram
         string title
         string description
         string media_url
-        timestamptz created_at
+        datetime created_at
     }
     USERS ||--o| CREATOR_PROFILES : has
     USERS ||--o| BUSINESS_PROFILES : owns
@@ -113,16 +113,16 @@ erDiagram
         uuid previous_application_id FK
         string status
         string applicant_type
-        timestamptz submitted_at
-        timestamptz created_at
-        timestamptz updated_at
+        datetime submitted_at
+        datetime created_at
+        datetime updated_at
     }
     VERIFICATION_DOCUMENTS {
         uuid id PK
         uuid verification_application_id FK
         string document_type
         string storage_key
-        timestamptz uploaded_at
+        datetime uploaded_at
     }
     VERIFICATION_DECISIONS {
         uuid id PK
@@ -130,7 +130,7 @@ erDiagram
         uuid decided_by_user_id FK
         string decision
         string notes
-        timestamptz decided_at
+        datetime decided_at
     }
     USERS ||--o{ VERIFICATION_APPLICATIONS : submits
     VERIFICATION_APPLICATIONS o|--o{ VERIFICATION_APPLICATIONS : supersedes
@@ -158,14 +158,14 @@ erDiagram
         uuid business_profile_id FK
         string title
         text description
-        bigint total_budget_minor
+        integer total_budget_minor
         string currency
         int max_creators
         string status
-        timestamptz submitted_at
-        timestamptz published_at
-        timestamptz created_at
-        timestamptz updated_at
+        datetime submitted_at
+        datetime published_at
+        datetime created_at
+        datetime updated_at
     }
     APPLICATIONS {
         uuid id PK
@@ -173,9 +173,9 @@ erDiagram
         uuid creator_profile_id FK
         string status
         text proposal
-        bigint proposed_amount_minor
-        timestamptz created_at
-        timestamptz updated_at
+        integer proposed_amount_minor
+        datetime created_at
+        datetime updated_at
     }
     BUSINESS_PROFILES ||--o{ CAMPAIGNS : creates
     CAMPAIGNS ||--o{ APPLICATIONS : receives
@@ -204,16 +204,16 @@ erDiagram
     }
     COLLABORATIONS {
         uuid id PK
-        uuid application_id FK_UK
+        uuid application_id FK
         uuid creator_profile_id FK
         uuid business_profile_id FK
         uuid current_offer_version_id FK
         string status
-        timestamptz confirmed_at
-        timestamptz completed_at
-        timestamptz reviews_reveal_at
-        timestamptz created_at
-        timestamptz updated_at
+        datetime confirmed_at
+        datetime completed_at
+        datetime reviews_reveal_at
+        datetime created_at
+        datetime updated_at
     }
     OFFER_VERSIONS {
         uuid id PK
@@ -221,22 +221,22 @@ erDiagram
         uuid parent_version_id FK
         uuid created_by_user_id FK
         int version_number
-        bigint amount_minor
+        integer amount_minor
         string currency
-        jsonb deliverables_snapshot
+        json deliverables_snapshot
         date start_date
         date due_date
         int revision_limit
         text usage_rights
         text payment_terms
-        timestamptz expires_at
-        timestamptz created_at
+        datetime expires_at
+        datetime created_at
     }
     OFFER_ACCEPTANCES {
         uuid id PK
         uuid offer_version_id FK
         uuid user_id FK
-        timestamptz accepted_at
+        datetime accepted_at
     }
     APPLICATIONS ||--o| COLLABORATIONS : may_create
     CREATOR_PROFILES ||--o{ COLLABORATIONS : participates
@@ -269,10 +269,10 @@ erDiagram
         text description
         int revision_limit
         int revision_count
-        timestamptz due_at
+        datetime due_at
         string status
-        timestamptz created_at
-        timestamptz updated_at
+        datetime created_at
+        datetime updated_at
     }
     DELIVERABLE_SUBMISSIONS {
         uuid id PK
@@ -280,9 +280,9 @@ erDiagram
         int submission_number
         text submission_note
         string status
-        timestamptz submitted_at
-        timestamptz review_deadline_at
-        timestamptz approved_at
+        datetime submitted_at
+        datetime review_deadline_at
+        datetime approved_at
     }
     DELIVERABLE_FILES {
         uuid id PK
@@ -290,15 +290,15 @@ erDiagram
         string storage_key
         string original_filename
         string content_type
-        bigint size_bytes
-        timestamptz created_at
+        integer size_bytes
+        datetime created_at
     }
     REVISION_REQUESTS {
         uuid id PK
-        uuid deliverable_submission_id FK_UK
+        uuid deliverable_submission_id FK
         uuid requested_by_user_id FK
         text feedback
-        timestamptz requested_at
+        datetime requested_at
     }
     DISPUTES {
         uuid id PK
@@ -308,8 +308,8 @@ erDiagram
         string reason
         text description
         string status
-        timestamptz created_at
-        timestamptz closed_at
+        datetime created_at
+        datetime closed_at
     }
     REVIEWS {
         uuid id PK
@@ -318,7 +318,7 @@ erDiagram
         uuid reviewee_user_id FK
         int rating
         text comment
-        timestamptz created_at
+        datetime created_at
     }
     COLLABORATIONS ||--o{ DELIVERABLES : contains
     DELIVERABLES ||--o{ DELIVERABLE_SUBMISSIONS : has_submissions
@@ -345,14 +345,14 @@ erDiagram
     }
     PAYMENT_OBLIGATIONS {
         uuid id PK
-        uuid collaboration_id FK_UK
-        bigint amount_minor
+        uuid collaboration_id FK
+        integer amount_minor
         string currency
         string status
-        timestamptz due_at
-        timestamptz paid_at
-        timestamptz created_at
-        timestamptz updated_at
+        datetime due_at
+        datetime paid_at
+        datetime created_at
+        datetime updated_at
     }
     PAYMENT_ATTEMPTS {
         uuid id PK
@@ -360,21 +360,21 @@ erDiagram
         string provider
         string provider_order_id
         string provider_payment_id
-        bigint amount_minor
+        integer amount_minor
         string currency
         string status
-        timestamptz created_at
-        timestamptz updated_at
+        datetime created_at
+        datetime updated_at
     }
     PROVIDER_WEBHOOK_EVENTS {
         uuid id PK
         uuid payment_attempt_id FK
         string provider
         string provider_event_id
-        jsonb payload
+        json payload
         string status
-        timestamptz received_at
-        timestamptz processed_at
+        datetime received_at
+        datetime processed_at
     }
     COLLABORATIONS ||--o| PAYMENT_OBLIGATIONS : has
     PAYMENT_OBLIGATIONS ||--o{ PAYMENT_ATTEMPTS : has_attempts
@@ -398,9 +398,9 @@ erDiagram
         string type
         string title
         text message
-        jsonb data
-        timestamptz read_at
-        timestamptz created_at
+        json data
+        datetime read_at
+        datetime created_at
     }
     AUDIT_EVENTS {
         uuid id PK
@@ -408,21 +408,21 @@ erDiagram
         string action
         string entity_type
         uuid entity_id
-        jsonb metadata
-        timestamptz created_at
+        json metadata
+        datetime created_at
     }
     OUTBOX_EVENTS {
         uuid id PK
         string aggregate_type
         uuid aggregate_id
         string event_type
-        jsonb payload
+        json payload
         string status
         int retry_count
-        timestamptz available_at
-        timestamptz locked_until
-        timestamptz processed_at
-        timestamptz created_at
+        datetime available_at
+        datetime locked_until
+        datetime processed_at
+        datetime created_at
     }
     USERS ||--o{ NOTIFICATIONS : receives
     USERS o|--o{ AUDIT_EVENTS : performs
