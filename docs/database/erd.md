@@ -2,7 +2,7 @@
 
 **Project:** Creator–Business Marketplace  
 **Status:** MVP design  
-**Related document:** `database-design.md`
+**Canonical source:** `database-design.md` (column names and business rules follow that document)
 
 This document visualizes the MVP database structure. Diagrams are split by domain for readability on GitHub. The overview shows the main cross-module relationships; domain diagrams show key columns and detailed relationships.
 
@@ -15,6 +15,7 @@ erDiagram
     USERS ||--o| CREATOR_PROFILES : has
     USERS ||--o| BUSINESS_PROFILES : owns
     USERS ||--o{ VERIFICATION_APPLICATIONS : submits
+    USERS ||--o{ VERIFICATION_DECISIONS : reviews
     USERS ||--o{ NOTIFICATIONS : receives
     USERS ||--o{ AUDIT_EVENTS : performs
     CREATOR_PROFILES ||--o{ CREATOR_PLATFORM_PROFILES : links
@@ -23,6 +24,7 @@ erDiagram
     BUSINESS_PROFILES ||--o{ CAMPAIGNS : creates
     CAMPAIGNS ||--o{ APPLICATIONS : receives
     APPLICATIONS ||--o| COLLABORATIONS : may_create
+    COLLABORATIONS ||--o| OFFER_VERSIONS : current_offer
     COLLABORATIONS ||--o{ OFFER_VERSIONS : has_versions
     OFFER_VERSIONS ||--o{ OFFER_ACCEPTANCES : receives
     COLLABORATIONS ||--o{ DELIVERABLES : contains
@@ -46,19 +48,23 @@ Tables: `users`, `creator_profiles`, `business_profiles`, `creator_platform_prof
 erDiagram
     USERS {
         uuid id PK
+        string full_name
         string email UK
         string password_hash
         string role
         boolean is_active
+        boolean email_verified
         datetime created_at
         datetime updated_at
     }
     CREATOR_PROFILES {
         uuid id PK
         uuid user_id FK
-        string display_name
+        string username UK
         string bio
+        string profile_image_url
         string location
+        string primary_category
         datetime created_at
         datetime updated_at
     }
@@ -68,6 +74,8 @@ erDiagram
         string business_name
         string description
         string website_url
+        string logo_url
+        string industry
         string location
         datetime created_at
         datetime updated_at
@@ -76,9 +84,10 @@ erDiagram
         uuid id PK
         uuid creator_profile_id FK
         string platform
+        string platform_username
         string profile_url
-        string handle
-        integer follower_count
+        bigint follower_count
+        boolean is_verified
         datetime created_at
         datetime updated_at
     }
@@ -88,6 +97,7 @@ erDiagram
         string title
         string description
         string media_url
+        string project_url
         datetime created_at
     }
     USERS ||--o| CREATOR_PROFILES : has
@@ -96,7 +106,7 @@ erDiagram
     CREATOR_PROFILES ||--o{ CREATOR_PORTFOLIO_ITEMS : showcases
 ```
 
-**Rules:** One role per account in the MVP (`CREATOR`, `BUSINESS_OWNER`, `ADMIN`). A creator account may have one creator profile; a business-owner account may own one business profile. Both profile `user_id` columns are unique foreign keys. Prevent duplicate platform entries for the same creator and platform.
+**Rules:** Email is unique case-insensitively. One role per account in the MVP (`CREATOR`, `BUSINESS_OWNER`, `ADMIN`). A creator account may have one creator profile; a business-owner account may own one business profile. Both profile `user_id` columns are unique foreign keys. Enforce unique `(creator_profile_id, platform, platform_username)` and non-negative follower counts.
 
 ## 3. Verification
 
@@ -111,9 +121,10 @@ erDiagram
         uuid id PK
         uuid user_id FK
         uuid previous_application_id FK
+        string account_type
         string status
-        string applicant_type
         datetime submitted_at
+        datetime reviewed_at
         datetime created_at
         datetime updated_at
     }
@@ -121,25 +132,29 @@ erDiagram
         uuid id PK
         uuid verification_application_id FK
         string document_type
-        string storage_key
+        string file_name
+        string object_key
+        string content_type
+        bigint size_bytes
         datetime uploaded_at
     }
     VERIFICATION_DECISIONS {
         uuid id PK
         uuid verification_application_id FK
-        uuid decided_by_user_id FK
+        uuid reviewed_by_user_id FK
         string decision
-        string notes
-        datetime decided_at
+        string remarks
+        datetime created_at
     }
     USERS ||--o{ VERIFICATION_APPLICATIONS : submits
+    USERS ||--o{ VERIFICATION_DECISIONS : reviews
     VERIFICATION_APPLICATIONS o|--o{ VERIFICATION_APPLICATIONS : supersedes
     VERIFICATION_APPLICATIONS ||--o{ VERIFICATION_DOCUMENTS : contains
     VERIFICATION_APPLICATIONS ||--o{ VERIFICATION_DECISIONS : records
     USERS ||--o{ VERIFICATION_DECISIONS : decides
 ```
 
-**Rules:** Keep application history. Only one application per user may be pending. A resubmission may reference the previous application through `previous_application_id`.
+**Rules:** Keep application history. Only one application per user may be pending. Keep `account_type`, review timestamps, document metadata, and individual reviewer decisions as represented in the diagram. A resubmission may reference the previous application through `previous_application_id`.
 
 ## 4. Campaigns and applications
 
@@ -158,11 +173,13 @@ erDiagram
         uuid business_profile_id FK
         string title
         text description
-        integer total_budget_minor
+        string category
+        bigint budget_minor
         string currency
         int max_creators
+        date start_date
+        date end_date
         string status
-        datetime submitted_at
         datetime published_at
         datetime created_at
         datetime updated_at
@@ -171,10 +188,11 @@ erDiagram
         uuid id PK
         uuid campaign_id FK
         uuid creator_profile_id FK
+        bigint proposed_amount_minor
+        string currency
+        text proposal_message
         string status
-        text proposal
-        integer proposed_amount_minor
-        datetime created_at
+        datetime applied_at
         datetime updated_at
     }
     BUSINESS_PROFILES ||--o{ CAMPAIGNS : creates
@@ -182,7 +200,7 @@ erDiagram
     CREATOR_PROFILES ||--o{ APPLICATIONS : submits
 ```
 
-**Rules:** Every campaign requires admin approval before publication. Enforce unique `(campaign_id, creator_profile_id)`. Budget and creator capacity are hard limits. Only confirmed, non-cancelled collaborations consume budget and capacity; cancellation releases both in the same transaction.
+**Rules:** Every campaign requires admin approval before publication. Enforce unique `(campaign_id, creator_profile_id)`. Budget (`budget_minor`) and creator capacity are hard limits. Campaigns also include category and date range; application proposals retain currency and `applied_at`. Only confirmed, non-cancelled collaborations consume budget and capacity; cancellation releases both in the same transaction.
 
 ## 5. Collaborations and negotiations
 
@@ -239,6 +257,7 @@ erDiagram
         datetime accepted_at
     }
     APPLICATIONS ||--o| COLLABORATIONS : may_create
+    COLLABORATIONS ||--o| OFFER_VERSIONS : current_offer
     CREATOR_PROFILES ||--o{ COLLABORATIONS : participates
     BUSINESS_PROFILES ||--o{ COLLABORATIONS : participates
     COLLABORATIONS ||--o{ OFFER_VERSIONS : has_versions
@@ -248,7 +267,7 @@ erDiagram
     USERS ||--o{ OFFER_ACCEPTANCES : accepts
 ```
 
-**Rules:** A collaboration is created when a business accepts an application and begins in `NEGOTIATING`. Each offer/counteroffer is a new immutable version; `version_number` is unique per collaboration. The current-offer pointer must reference a version belonging to that collaboration. The offer creator and both acceptors must be participants. Both participants must explicitly accept the same current, unexpired version before confirmation. Default offer expiry is seven calendar days. The accepted offer's revision limit is copied to each deliverable.
+**Rules:** A collaboration is created when a business accepts an application and begins in `NEGOTIATING`. Each offer/counteroffer is a new immutable version; `version_number` is unique per collaboration. The current-offer pointer must reference a version belonging to that collaboration (enforce with a composite foreign key or equivalent database-level constraint). The offer creator and both acceptors must be participants. Both participants must explicitly accept the same current, unexpired version before confirmation. Default offer expiry is seven calendar days. The accepted offer's revision limit is copied to each deliverable.
 
 ## 6. Deliverables, submissions, revisions, disputes, and reviews
 
@@ -268,37 +287,38 @@ erDiagram
         string title
         text description
         int revision_limit
-        int revision_count
-        datetime due_at
-        string status
         datetime created_at
         datetime updated_at
     }
     DELIVERABLE_SUBMISSIONS {
         uuid id PK
         uuid deliverable_id FK
-        int submission_number
+        int version_number
+        uuid submitted_by_user_id FK
         text submission_note
         string status
         datetime submitted_at
-        datetime review_deadline_at
+        datetime review_due_at
+        datetime grace_period_ends_at
+        datetime reviewed_at
         datetime approved_at
+        datetime created_at
     }
     DELIVERABLE_FILES {
         uuid id PK
-        uuid deliverable_submission_id FK
-        string storage_key
-        string original_filename
+        uuid submission_id FK
+        string object_key
+        string file_name
         string content_type
         integer size_bytes
         datetime created_at
     }
     REVISION_REQUESTS {
         uuid id PK
-        uuid deliverable_submission_id FK
+        uuid submission_id FK
         uuid requested_by_user_id FK
         text feedback
-        datetime requested_at
+        datetime created_at
     }
     DISPUTES {
         uuid id PK
@@ -346,10 +366,9 @@ erDiagram
     PAYMENT_OBLIGATIONS {
         uuid id PK
         uuid collaboration_id FK
-        integer amount_minor
+        bigint amount_minor
         string currency
         string status
-        datetime due_at
         datetime paid_at
         datetime created_at
         datetime updated_at
@@ -360,7 +379,7 @@ erDiagram
         string provider
         string provider_order_id
         string provider_payment_id
-        integer amount_minor
+        bigint amount_minor
         string currency
         string status
         datetime created_at
@@ -371,17 +390,19 @@ erDiagram
         uuid payment_attempt_id FK
         string provider
         string provider_event_id
+        string event_type
         json payload
-        string status
+        string processing_status
         datetime received_at
         datetime processed_at
+        text processing_error
     }
     COLLABORATIONS ||--o| PAYMENT_OBLIGATIONS : has
     PAYMENT_OBLIGATIONS ||--o{ PAYMENT_ATTEMPTS : has_attempts
     PAYMENT_ATTEMPTS o|--o{ PROVIDER_WEBHOOK_EVENTS : may_generate
 ```
 
-**Rules:** One full-amount payment obligation per collaboration; multiple attempts per obligation. Razorpay Checkout is used in test mode. Work starts only after payment is verified as captured. Failed attempts do not erase the obligation and may be retried. Enforce unique `(provider, provider_event_id)` for webhook idempotency. No escrow, wallet, split settlement, milestone payments, or automated creator payouts in the MVP; creator payout is manual and outside the platform.
+**Rules:** One full-amount payment obligation per collaboration; multiple attempts per obligation. Razorpay Checkout is used in test mode. Work starts only after payment is verified as captured. Failed attempts do not erase the obligation and may be retried. Enforce unique `(provider, provider_event_id)` for webhook idempotency; retain event type, processing status, receive/process timestamps, and processing error. The webhook's payment-attempt reference may be null when an event cannot yet be associated. No escrow, wallet, split settlement, milestone payments, or automated creator payouts in the MVP; creator payout is manual and outside the platform.
 
 ## 8. Platform operations
 
@@ -398,8 +419,9 @@ erDiagram
         string type
         string title
         text message
-        json data
-        datetime read_at
+        string reference_type
+        uuid reference_id
+        boolean is_read
         datetime created_at
     }
     AUDIT_EVENTS {
@@ -422,13 +444,14 @@ erDiagram
         datetime available_at
         datetime locked_until
         datetime processed_at
+        text last_error
         datetime created_at
     }
     USERS ||--o{ NOTIFICATIONS : receives
     USERS o|--o{ AUDIT_EVENTS : performs
 ```
 
-**Rules:** Notifications are user-scoped and support read/unread state. Audit events are append-only. Outbox events are written in the same transaction as the business change. A PostgreSQL-backed worker processes events with retries and lease/lock support; RabbitMQ is deferred. `aggregate_type` and `aggregate_id` are intentionally polymorphic, not conventional foreign keys.
+**Rules:** Notifications are user-scoped and support read/unread state, with optional polymorphic reference fields. Audit records include actor, action/entity metadata, and IP address. Audit events are append-only. Outbox events are written in the same transaction as the business change. A PostgreSQL-backed worker processes events with retries and lease/lock support; RabbitMQ is deferred. `aggregate_type` and `aggregate_id` are intentionally polymorphic, not conventional foreign keys.
 
 ## 9. Cross-table integrity rules
 
