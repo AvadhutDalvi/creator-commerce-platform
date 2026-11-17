@@ -28,7 +28,7 @@ pnpm-debug.log*
 # ==========================================
 # Environment variables and secrets
 # ==========================================
-.env
+backend/.env
 .env.*
 !.env.example
 !.env.*.example
@@ -87,3 +87,12 @@ venv/
 # ==========================================
 uploads/
 storage/
+
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Backend local environment
+backend/.env
