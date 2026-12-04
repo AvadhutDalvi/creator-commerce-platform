@@ -71,6 +71,7 @@ public class SecurityConfig {
                                 "/api/auth/login",
                                 "/api/categories",
                                 "/api/creators/*",
+                                "/api/social/oauth/*/callback",
                                 "/actuator/health"
                         ).permitAll()
                         .anyRequest().authenticated()
