@@ -1,5 +1,6 @@
 package com.creatorcommerce.platform.social.service;
 
+import com.creatorcommerce.platform.common.exception.ResourceConflictException;
 import com.creatorcommerce.platform.social.config.SocialOAuthProviderProperties;
 import com.creatorcommerce.platform.social.dto.InstagramCodeTokenResponse;
 import com.creatorcommerce.platform.social.dto.OAuthTokenResponse;
@@ -71,6 +72,9 @@ public class SocialOAuthTokenExchangeClient {
         if (platform == null) {
             throw new IllegalArgumentException("OAuth platform is required");
         }
+        if (platform == SocialPlatform.INSTAGRAM) {
+            throw instagramUnavailable();
+        }
         if (authorizationCode == null || authorizationCode.isBlank()) {
             throw new IllegalArgumentException("Authorization code is required");
         }
@@ -84,6 +88,15 @@ public class SocialOAuthTokenExchangeClient {
     }
 
     public OAuthTokenResponse refreshInstagramLongLivedToken(String accessToken) {
+        throw instagramUnavailable();
+    }
+
+    private static ResourceConflictException instagramUnavailable() {
+        return new ResourceConflictException(
+                "Instagram integration is not available in this release.");
+    }
+
+    private OAuthTokenResponse refreshInstagramLongLivedTokenInternal(String accessToken) {
         requireToken(accessToken, "Instagram access token");
         OAuthTokenResponse response = getTokenResponse(INSTAGRAM_REFRESH_URL, List.of(
                 new QueryParameter("grant_type", "ig_refresh_token"),

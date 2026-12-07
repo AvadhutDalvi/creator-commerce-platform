@@ -1,5 +1,6 @@
 package com.creatorcommerce.platform.social.service;
 
+import com.creatorcommerce.platform.common.exception.ResourceConflictException;
 import com.creatorcommerce.platform.social.dto.OAuthTokenResponse;
 import com.creatorcommerce.platform.social.entity.CreatorPlatformCredential;
 import com.creatorcommerce.platform.social.entity.CreatorPlatformProfile;
@@ -42,8 +43,8 @@ class SocialTokenRefreshServiceTest {
                 .thenReturn(Optional.of(credential));
         when(credential.getCreatorPlatformProfile()).thenReturn(profile);
         when(profile.getId()).thenReturn(profileId);
-        when(profile.getConnectionStatus()).thenReturn(SocialConnectionStatus.CONNECTED);
-        when(profile.getPlatform()).thenReturn(SocialPlatform.YOUTUBE);
+        lenient().when(profile.getConnectionStatus()).thenReturn(SocialConnectionStatus.CONNECTED);
+        lenient().when(profile.getPlatform()).thenReturn(SocialPlatform.YOUTUBE);
         lenient().when(credential.getAccessTokenCiphertext()).thenReturn("access-ciphertext");
         lenient().when(credential.getTokenExpiresAt()).thenReturn(OffsetDateTime.now().plusHours(1));
         lenient().when(credential.getCreatedAt()).thenReturn(OffsetDateTime.now().minusDays(2));
@@ -74,20 +75,14 @@ class SocialTokenRefreshServiceTest {
     }
 
     @Test
-    void shouldUseInstagramLongLivedRefreshOperation() {
+    void shouldRejectInstagramRefreshWithoutChangingCredentialState() {
         when(profile.getPlatform()).thenReturn(SocialPlatform.INSTAGRAM);
-        when(credential.getTokenExpiresAt()).thenReturn(OffsetDateTime.now().plusDays(10));
-        when(credential.getGrantedScopes()).thenReturn(new String[]{"instagram_business_basic"});
-        when(tokenClient.refreshInstagramLongLivedToken("old-access-token"))
-                .thenReturn(new OAuthTokenResponse("new-long-lived-token", null,
-                        5183944L, null, "bearer", null));
 
-        var result = service.refreshCredential(profileId);
-
-        assertEquals(SocialTokenRefreshService.RefreshResult.REFRESHED, result);
-        verify(tokenClient).refreshInstagramLongLivedToken("old-access-token");
-        verify(credentialService).saveTokens(
-                eq(profile), eq("new-long-lived-token"), isNull(), any(), any(String[].class));
+        assertThrows(ResourceConflictException.class,
+                () -> service.refreshCredential(profileId));
+        verifyNoInteractions(tokenClient, credentialService, encryptionService);
+        verify(credential, never()).setCredentialStatus(any());
+        verify(profile, never()).setConnectionStatus(any());
     }
 
     @Test
@@ -148,32 +143,25 @@ class SocialTokenRefreshServiceTest {
     }
 
     @Test
-    void shouldNotAttemptInstagramRefreshBeforeTwentyFourHours() {
+    void shouldRejectInstagramRefreshBeforeConsideringEligibility() {
         when(profile.getPlatform()).thenReturn(SocialPlatform.INSTAGRAM);
-        when(credential.getTokenExpiresAt()).thenReturn(OffsetDateTime.now().plusDays(10));
-        when(credential.getGrantedScopes()).thenReturn(new String[]{"instagram_business_basic"});
-        when(credential.getCreatedAt()).thenReturn(OffsetDateTime.now().minusHours(23));
 
-        assertEquals(SocialTokenRefreshService.RefreshResult.NOT_YET_ELIGIBLE,
-                service.refreshCredential(profileId));
-
-        verify(tokenClient, never()).refreshInstagramLongLivedToken(anyString());
-        verify(credentialService, never()).saveTokens(any(), any(), any(), any(), any());
+        assertThrows(ResourceConflictException.class,
+                () -> service.refreshCredential(profileId));
+        verifyNoInteractions(tokenClient, credentialService, encryptionService);
+        verify(credential, never()).setCredentialStatus(any());
         verify(profile, never()).setConnectionStatus(any());
     }
 
     @Test
-    void shouldMarkExpiredInstagramCredentialUnusableWithoutProviderCall() {
+    void shouldRejectExpiredInstagramCredentialWithoutProviderCallOrMutation() {
         when(profile.getPlatform()).thenReturn(SocialPlatform.INSTAGRAM);
-        when(credential.getTokenExpiresAt()).thenReturn(OffsetDateTime.now().minusSeconds(1));
-        when(credential.getGrantedScopes()).thenReturn(new String[]{"instagram_business_basic"});
 
-        assertEquals(SocialTokenRefreshService.RefreshResult.REAUTHORIZATION_REQUIRED,
-                service.refreshCredential(profileId));
-
-        verify(tokenClient, never()).refreshInstagramLongLivedToken(anyString());
-        verify(credential).setCredentialStatus(CreatorPlatformCredential.CredentialStatus.INVALID);
-        verify(profile).setConnectionStatus(SocialConnectionStatus.REAUTH_REQUIRED);
+        assertThrows(ResourceConflictException.class,
+                () -> service.refreshCredential(profileId));
+        verifyNoInteractions(tokenClient, credentialService, encryptionService);
+        verify(credential, never()).setCredentialStatus(any());
+        verify(profile, never()).setConnectionStatus(any());
     }
 
     @Test
@@ -209,16 +197,13 @@ class SocialTokenRefreshServiceTest {
     }
 
     @Test
-    void shouldNotRefreshInstagramWhenRequiredScopeIsMissing() {
+    void shouldRejectInstagramRefreshWhenRequiredScopeIsMissing() {
         when(profile.getPlatform()).thenReturn(SocialPlatform.INSTAGRAM);
-        when(credential.getTokenExpiresAt()).thenReturn(OffsetDateTime.now().plusDays(2));
-        when(credential.getGrantedScopes()).thenReturn(new String[]{"instagram_basic"});
 
-        assertEquals(SocialTokenRefreshService.RefreshResult.REAUTHORIZATION_REQUIRED,
-                service.refreshCredential(profileId));
-
-        verify(tokenClient, never()).refreshInstagramLongLivedToken(anyString());
-        verify(credential).setCredentialStatus(
-                CreatorPlatformCredential.CredentialStatus.REFRESH_REQUIRED);
+        assertThrows(ResourceConflictException.class,
+                () -> service.refreshCredential(profileId));
+        verifyNoInteractions(tokenClient, credentialService, encryptionService);
+        verify(credential, never()).setCredentialStatus(any());
+        verify(profile, never()).setConnectionStatus(any());
     }
 }

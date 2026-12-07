@@ -1,8 +1,10 @@
 package com.creatorcommerce.platform.social.service;
 
+import com.creatorcommerce.platform.common.exception.ResourceConflictException;
 import com.creatorcommerce.platform.social.config.SocialOAuthProviderProperties;
 import com.creatorcommerce.platform.social.enums.SocialPlatform;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
@@ -44,9 +46,21 @@ class SocialOAuthTokenExchangeClientTest {
     @Test
     void shouldRejectBlankAuthorizationCode() {
         assertThrows(IllegalArgumentException.class,
-                () -> client.exchangeAuthorizationCode(SocialPlatform.INSTAGRAM, " ", null));
+                () -> client.exchangeAuthorizationCode(SocialPlatform.YOUTUBE, " ", null));
     }
 
+    @Test
+    void rejectsInstagramTokenExchangeAndRefreshWithoutConfigurationOrHttp() {
+        assertThrows(ResourceConflictException.class, () ->
+                client.exchangeAuthorizationCode(
+                        SocialPlatform.INSTAGRAM, "auth-code-placeholder", null));
+        assertThrows(ResourceConflictException.class, () ->
+                client.refreshInstagramLongLivedToken("access-token-placeholder"));
+        org.mockito.Mockito.verifyNoInteractions(properties);
+        server.verify();
+    }
+
+    @Disabled("Instagram provider exchange is disabled; rejection is covered separately.")
     @Test
     void shouldExchangeInstagramCodeThenShortLivedTokenForLongLivedToken() {
         configure(SocialPlatform.INSTAGRAM, "instagram-client", "instagram-secret",
@@ -83,6 +97,7 @@ class SocialOAuthTokenExchangeClientTest {
         server.verify();
     }
 
+    @Disabled("Instagram provider exchange is disabled; rejection is covered separately.")
     @Test
     void shouldRejectInstagramShortLivedResponseWithoutToken() {
         configure(SocialPlatform.INSTAGRAM, "instagram-client", "instagram-secret",
@@ -98,6 +113,7 @@ class SocialOAuthTokenExchangeClientTest {
         server.verify();
     }
 
+    @Disabled("Instagram provider exchange is disabled; rejection is covered separately.")
     @Test
     void shouldRejectInstagramCodeExchangeWhenPermissionsAreMissing() {
         configure(SocialPlatform.INSTAGRAM, "instagram-client", "instagram-secret",
@@ -116,6 +132,7 @@ class SocialOAuthTokenExchangeClientTest {
         server.verify();
     }
 
+    @Disabled("Instagram provider exchange is disabled; rejection is covered separately.")
     @Test
     void shouldRejectMalformedInstagramPermissions() {
         configure(SocialPlatform.INSTAGRAM, "instagram-client", "instagram-secret",
@@ -132,6 +149,7 @@ class SocialOAuthTokenExchangeClientTest {
         server.verify();
     }
 
+    @Disabled("Instagram provider exchange is disabled; rejection is covered separately.")
     @Test
     void shouldRejectInstagramLongLivedResponseWithoutExpiry() {
         configure(SocialPlatform.INSTAGRAM, "instagram-client", "instagram-secret",
@@ -151,6 +169,7 @@ class SocialOAuthTokenExchangeClientTest {
         server.verify();
     }
 
+    @Disabled("Instagram provider refresh is disabled; rejection is covered separately.")
     @Test
     void shouldRefreshInstagramLongLivedToken() {
         server.expect(requestTo("https://graph.instagram.com/refresh_access_token?grant_type=ig_refresh_token&access_token=old-long-token"))
@@ -166,6 +185,7 @@ class SocialOAuthTokenExchangeClientTest {
         server.verify();
     }
 
+    @Disabled("Instagram provider refresh is disabled; rejection is covered separately.")
     @Test
     void shouldRejectInstagramRefreshResponseWithMissingAccessToken() {
         server.expect(requestTo("https://graph.instagram.com/refresh_access_token?grant_type=ig_refresh_token&access_token=old-long-token"))
@@ -276,6 +296,7 @@ class SocialOAuthTokenExchangeClientTest {
         server.verify();
     }
 
+    @Disabled("Instagram provider refresh is disabled; rejection is covered separately.")
     @Test
     void shouldParseNestedInstagramInvalidCredentialErrorStructurally() {
         server.expect(requestTo("https://graph.instagram.com/refresh_access_token?grant_type=ig_refresh_token&access_token=old-long-token"))
@@ -290,6 +311,7 @@ class SocialOAuthTokenExchangeClientTest {
         server.verify();
     }
 
+    @Disabled("Instagram provider refresh is disabled; rejection is covered separately.")
     @Test
     void shouldClassifyInstagramInvalidTokenAsReauthorizationRequired() {
         server.expect(requestTo("https://graph.instagram.com/refresh_access_token?grant_type=ig_refresh_token&access_token=old-long-token"))

@@ -12,6 +12,7 @@ import com.creatorcommerce.platform.social.service.SocialOAuthCallbackService;
 import com.creatorcommerce.platform.social.service.SocialOAuthService;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.ResponseEntity;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.OffsetDateTime;
 import java.util.UUID;
@@ -68,7 +69,7 @@ class SocialOAuthControllerTest {
     }
 
     @Test
-    void callbackShouldReturnSafeResponseDto() {
+    void callbackShouldReturnSafeResponseDto() throws Exception {
         SocialOAuthService socialOAuthService = mock(SocialOAuthService.class);
         SocialOAuthCallbackService callbackService =
                 mock(SocialOAuthCallbackService.class);
@@ -125,11 +126,54 @@ class SocialOAuthControllerTest {
         assertFalse(data.verified());
         assertEquals(SocialConnectionStatus.CONNECTED, data.connectionStatus());
 
+        String responseJson = JsonMapper.builder().build()
+                .writeValueAsString(response.getBody());
+        assertFalse(responseJson.contains("authorization-code"));
+        assertFalse(responseJson.contains("access_token"));
+        assertFalse(responseJson.contains("refresh_token"));
+        assertFalse(responseJson.contains("client_secret"));
+        assertFalse(responseJson.contains("code_verifier"));
+
         verify(callbackService).handleCallback(
                 SocialPlatform.YOUTUBE,
                 "authorization-code",
                 "valid-state",
                 null
         );
+    }
+
+    @Test
+    void callbackReturnsSafeActionableConflictWithoutProviderDetails() {
+        SocialOAuthService socialOAuthService = mock(SocialOAuthService.class);
+        SocialOAuthCallbackService callbackService =
+                mock(SocialOAuthCallbackService.class);
+        SocialOAuthController controller =
+                new SocialOAuthController(socialOAuthService, callbackService);
+        String safeMessage =
+                "This Google account has multiple YouTube channels. For now, connect with a Google account that has exactly one channel.";
+
+        when(callbackService.handleCallback(
+                eq(SocialPlatform.YOUTUBE),
+                anyString(),
+                anyString(),
+                isNull()
+        )).thenThrow(new com.creatorcommerce.platform.social.service
+                .SocialOAuthActionRequiredException(safeMessage));
+
+        ResponseEntity<ApiResponse<SocialOAuthCallbackResponse>> response =
+                controller.handleCallback(
+                        SocialPlatform.YOUTUBE,
+                        "authorization-code-marker",
+                        "state-marker",
+                        null
+                );
+
+        assertEquals(409, response.getStatusCode().value());
+        assertNotNull(response.getBody());
+        assertFalse(response.getBody().success());
+        assertEquals(safeMessage, response.getBody().message());
+        assertNull(response.getBody().data());
+        assertFalse(response.getBody().message().contains("authorization-code-marker"));
+        assertFalse(response.getBody().message().contains("access-token-marker"));
     }
 }

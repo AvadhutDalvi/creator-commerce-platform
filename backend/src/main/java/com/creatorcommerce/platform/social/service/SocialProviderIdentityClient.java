@@ -1,12 +1,19 @@
 package com.creatorcommerce.platform.social.service;
 
+import com.creatorcommerce.platform.common.exception.ResourceConflictException;
 import com.creatorcommerce.platform.social.dto.SocialProviderIdentity;
 import com.creatorcommerce.platform.social.enums.SocialPlatform;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.client.RestClient;
 
+import java.net.http.HttpClient;
+import java.time.Duration;
 import java.util.List;
 
 @Component
@@ -16,16 +23,38 @@ public class SocialProviderIdentityClient {
             "https://graph.instagram.com/me";
 
     private static final String YOUTUBE_CHANNELS_URL =
-            "https://www.googleapis.com/youtube/v3/channels";
+            "https://youtube.googleapis.com/youtube/v3/channels";
 
-    private final RestClient restClient;
+    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(3);
+    private static final Duration RESPONSE_TIMEOUT = Duration.ofSeconds(8);
+
+    private final RestClient instagramRestClient;
+    private final RestClient youtubeRestClient;
 
     public SocialProviderIdentityClient() {
-        this(RestClient.builder());
+        this(RestClient.builder(), timeoutConfiguredBuilder());
     }
 
     SocialProviderIdentityClient(RestClient.Builder builder) {
-        this.restClient = builder.build();
+        this(builder, builder);
+    }
+
+    private SocialProviderIdentityClient(
+            RestClient.Builder instagramBuilder,
+            RestClient.Builder youtubeBuilder
+    ) {
+        this.instagramRestClient = instagramBuilder.build();
+        this.youtubeRestClient = youtubeBuilder.build();
+    }
+
+    private static RestClient.Builder timeoutConfiguredBuilder() {
+        HttpClient httpClient = HttpClient.newBuilder()
+                .connectTimeout(CONNECT_TIMEOUT)
+                .build();
+        JdkClientHttpRequestFactory requestFactory =
+                new JdkClientHttpRequestFactory(httpClient);
+        requestFactory.setReadTimeout(RESPONSE_TIMEOUT);
+        return RestClient.builder().requestFactory(requestFactory);
     }
 
     public SocialProviderIdentity fetchIdentity(
@@ -34,6 +63,10 @@ public class SocialProviderIdentityClient {
     ) {
         if (platform == null) {
             throw new IllegalArgumentException("Social platform is required");
+        }
+        if (platform == SocialPlatform.INSTAGRAM) {
+            throw new ResourceConflictException(
+                    "Instagram integration is not available in this release.");
         }
 
         if (accessToken == null || accessToken.isBlank()) {
@@ -48,11 +81,20 @@ public class SocialProviderIdentityClient {
 
     private SocialProviderIdentity fetchInstagramIdentity(String accessToken) {
 
-        InstagramIdentityResponse response = restClient.get()
-                .uri(INSTAGRAM_IDENTITY_URL + "?fields=user_id,username,followers_count")
-                .headers(headers -> headers.setBearerAuth(accessToken))
-                .retrieve()
-                .body(InstagramIdentityResponse.class);
+        InstagramIdentityResponse response;
+        try {
+            response = instagramRestClient.get()
+                    .uri(INSTAGRAM_IDENTITY_URL + "?fields=user_id,username,followers_count")
+                    .headers(headers -> headers.setBearerAuth(accessToken))
+                    .retrieve()
+                    .body(InstagramIdentityResponse.class);
+        } catch (RestClientResponseException exception) {
+            throw classifyProviderFailure(exception.getStatusCode().value(), false);
+        } catch (ResourceAccessException exception) {
+            throw transientFailure(false);
+        } catch (RestClientException exception) {
+            throw invalidResponse(false);
+        }
 
         if (response == null
                 || response.userId() == null
@@ -77,23 +119,47 @@ public class SocialProviderIdentityClient {
 
     private SocialProviderIdentity fetchYouTubeIdentity(String accessToken) {
 
-        YouTubeChannelsResponse response = restClient.get()
-                .uri(YOUTUBE_CHANNELS_URL + "?part=snippet,statistics&mine=true")
-                .headers(headers -> headers.setBearerAuth(accessToken))
-                .retrieve()
-                .body(YouTubeChannelsResponse.class);
+        YouTubeChannelsResponse response;
+        try {
+            response = youtubeRestClient.get()
+                    .uri(YOUTUBE_CHANNELS_URL
+                            + "?part=snippet,statistics&mine=true&maxResults=50")
+                    .headers(headers -> headers.setBearerAuth(accessToken))
+                    .retrieve()
+                    .body(YouTubeChannelsResponse.class);
+        } catch (RestClientResponseException exception) {
+            throw classifyProviderFailure(exception.getStatusCode().value(), true);
+        } catch (ResourceAccessException exception) {
+            throw transientFailure(true);
+        } catch (RestClientException exception) {
+            throw invalidResponse(true);
+        }
 
         if (response == null
                 || response.items() == null
                 || response.items().isEmpty()) {
-            throw new IllegalStateException(
-                    "YouTube returned no authenticated channel"
+            throw new SocialOAuthActionRequiredException(
+                    "No YouTube channel was found for this Google account. Choose a Google account with a YouTube channel and try again."
             );
         }
 
-        YouTubeChannel channel = response.items().get(0);
+        if (response.items().size() > 1) {
+            throw new SocialOAuthActionRequiredException(
+                    "This Google account has multiple YouTube channels. For now, connect with a Google account that has exactly one channel."
+            );
+        }
 
-        if (channel.id() == null || channel.id().isBlank()
+        if (response.nextPageToken() != null
+                && !response.nextPageToken().isBlank()) {
+            throw new SocialOAuthActionRequiredException(
+                    "This Google account has multiple YouTube channels. For now, connect with a Google account that has exactly one channel."
+            );
+        }
+
+        YouTubeChannel channel = response.items().getFirst();
+
+        if (channel == null
+                || channel.id() == null || channel.id().isBlank()
                 || channel.snippet() == null
                 || channel.snippet().title() == null
                 || channel.snippet().title().isBlank()) {
@@ -131,6 +197,47 @@ public class SocialProviderIdentityClient {
         );
     }
 
+    private SocialProviderIdentityException classifyProviderFailure(
+            int status,
+            boolean youtube
+    ) {
+        if (status == 401 || status == 403) {
+            return new SocialProviderIdentityException(
+                    SocialProviderIdentityException.Kind.INVALID_CREDENTIALS,
+                    youtube
+                            ? "Google could not authorize the YouTube channel request. Reconnect your YouTube account."
+                            : "Instagram could not authorize the account request. Reconnect your Instagram account."
+            );
+        }
+        if (status == 408 || status == 425 || status == 429 || status >= 500) {
+            return transientFailure(youtube);
+        }
+        return new SocialProviderIdentityException(
+                SocialProviderIdentityException.Kind.CONFIGURATION,
+                youtube
+                        ? "Google rejected the YouTube channel request. Try again later or contact support."
+                        : "Instagram rejected the account request. Try again later or contact support."
+        );
+    }
+
+    private SocialProviderIdentityException transientFailure(boolean youtube) {
+        return new SocialProviderIdentityException(
+                SocialProviderIdentityException.Kind.TRANSIENT,
+                youtube
+                        ? "YouTube channel information is temporarily unavailable. Try again shortly."
+                        : "Instagram account information is temporarily unavailable. Try again shortly."
+        );
+    }
+
+    private SocialProviderIdentityException invalidResponse(boolean youtube) {
+        return new SocialProviderIdentityException(
+                SocialProviderIdentityException.Kind.INVALID_RESPONSE,
+                youtube
+                        ? "Google returned an invalid YouTube channel response. Try reconnecting your account."
+                        : "Instagram returned an invalid account response. Try reconnecting your account."
+        );
+    }
+
     @JsonIgnoreProperties(ignoreUnknown = true)
     private record InstagramIdentityResponse(
             @JsonProperty("user_id") String userId,
@@ -141,7 +248,8 @@ public class SocialProviderIdentityClient {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     private record YouTubeChannelsResponse(
-            List<YouTubeChannel> items
+            List<YouTubeChannel> items,
+            String nextPageToken
     ) {
     }
 

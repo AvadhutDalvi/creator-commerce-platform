@@ -1,6 +1,7 @@
 
 package com.creatorcommerce.platform.social.service;
 
+import com.creatorcommerce.platform.common.exception.ResourceConflictException;
 import com.creatorcommerce.platform.social.dto.OAuthTokenResponse;
 import com.creatorcommerce.platform.social.dto.SocialOAuthCallbackContext;
 import com.creatorcommerce.platform.social.dto.SocialProviderIdentity;
@@ -54,7 +55,7 @@ class SocialOAuthCallbackServiceTest {
                 persistenceService
         );
 
-        platform = SocialPlatform.INSTAGRAM;
+        platform = SocialPlatform.YOUTUBE;
         authorizationCode = "test-authorization-code";
         state = "a".repeat(43);
         stateHash = "b".repeat(64);
@@ -71,7 +72,7 @@ class SocialOAuthCallbackServiceTest {
                 "access-token",
                 "refresh-token",
                 3600L,
-                "instagram_business_basic",
+                "https://www.googleapis.com/auth/youtube.readonly",
                 "Bearer",
                 null
         );
@@ -108,6 +109,19 @@ class SocialOAuthCallbackServiceTest {
     }
 
     @Test
+    void rejectsInstagramCallbackBeforeConsumingStateOrCallingProviders() {
+        assertThrows(ResourceConflictException.class, () ->
+                callbackService.handleCallback(
+                        SocialPlatform.INSTAGRAM,
+                        authorizationCode,
+                        state,
+                        null));
+
+        verifyNoInteractions(socialOAuthService, tokenExchangeClient,
+                identityClient, persistenceService);
+    }
+
+    @Test
     void shouldCompleteCallbackSuccessfully() {
         CreatorPlatformProfile result = callbackService.handleCallback(
                 platform,
@@ -137,7 +151,7 @@ class SocialOAuthCallbackServiceTest {
                 tokenResponse
         );
 
-        verify(socialOAuthService).completeTransaction(
+        verify(socialOAuthService, never()).completeTransaction(
                 stateHash,
                 OAuthTransactionStatus.SUCCEEDED
         );
@@ -251,6 +265,33 @@ class SocialOAuthCallbackServiceTest {
                 any(),
                 any()
         );
+    }
+
+    @Test
+    void shouldReturnSafeActionRequiredOutcomeAndMarkTransactionFailed() {
+        String safeMessage =
+                "This Google account has multiple YouTube channels. For now, connect with a Google account that has exactly one channel.";
+        when(identityClient.fetchIdentity(
+                platform,
+                tokenResponse.accessToken()
+        )).thenThrow(new SocialOAuthActionRequiredException(safeMessage));
+
+        SocialOAuthActionRequiredException exception = assertThrows(
+                SocialOAuthActionRequiredException.class,
+                () -> callbackService.handleCallback(
+                        platform,
+                        authorizationCode,
+                        state,
+                        null
+                )
+        );
+
+        assertEquals(safeMessage, exception.getMessage());
+        verify(socialOAuthService).completeTransaction(
+                stateHash,
+                OAuthTransactionStatus.FAILED
+        );
+        verify(persistenceService, never()).persistConnection(any(), any(), any());
     }
 
     @Test

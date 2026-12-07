@@ -1,6 +1,7 @@
 
 package com.creatorcommerce.platform.social.service;
 
+import com.creatorcommerce.platform.common.exception.ResourceConflictException;
 import com.creatorcommerce.platform.social.dto.OAuthTokenResponse;
 import com.creatorcommerce.platform.social.dto.SocialOAuthCallbackContext;
 import com.creatorcommerce.platform.social.dto.SocialProviderIdentity;
@@ -35,6 +36,10 @@ public class SocialOAuthCallbackService {
             String state,
             String providerError
     ) {
+        if (platform == SocialPlatform.INSTAGRAM) {
+            throw new ResourceConflictException(
+                    "Instagram integration is not available in this release.");
+        }
         SocialOAuthCallbackContext context =
                 socialOAuthService.beginCallback(platform, state);
 
@@ -78,21 +83,28 @@ public class SocialOAuthCallbackService {
                             tokenResponse
                     );
 
-            socialOAuthService.completeTransaction(
-                    stateHash,
-                    OAuthTransactionStatus.SUCCEEDED
-            );
-
             return savedProfile;
 
         } catch (RuntimeException exception) {
+            RuntimeException completionFailure = null;
             try {
                 socialOAuthService.completeTransaction(
                         stateHash,
                         OAuthTransactionStatus.FAILED
                 );
             } catch (RuntimeException completionException) {
-                exception.addSuppressed(completionException);
+                completionFailure = completionException;
+            }
+
+            if (exception instanceof SocialOAuthActionRequiredException actionRequired) {
+                if (completionFailure != null) {
+                    actionRequired.addSuppressed(completionFailure);
+                }
+                throw actionRequired;
+            }
+
+            if (completionFailure != null) {
+                exception.addSuppressed(completionFailure);
             }
 
             throw new IllegalStateException(

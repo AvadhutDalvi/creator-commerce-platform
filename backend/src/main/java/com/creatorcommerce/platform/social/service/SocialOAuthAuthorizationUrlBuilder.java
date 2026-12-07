@@ -1,5 +1,6 @@
 package com.creatorcommerce.platform.social.service;
 
+import com.creatorcommerce.platform.common.exception.ResourceConflictException;
 import com.creatorcommerce.platform.social.config.SocialOAuthProviderProperties;
 import com.creatorcommerce.platform.social.enums.SocialPlatform;
 import org.springframework.stereotype.Component;
@@ -34,6 +35,21 @@ public class SocialOAuthAuthorizationUrlBuilder {
             String codeChallenge,
             String codeChallengeMethod
     ) {
+        return buildAuthorizationUrl(
+                platform, state, codeChallenge, codeChallengeMethod, false);
+    }
+
+    public String buildAuthorizationUrl(
+            SocialPlatform platform,
+            String state,
+            String codeChallenge,
+            String codeChallengeMethod,
+            boolean requestConsent
+    ) {
+        if (platform == SocialPlatform.INSTAGRAM) {
+            throw new ResourceConflictException(
+                    "Instagram integration is not available in this release.");
+        }
         properties.requireConfigured(platform);
 
         String clientId = properties.getClientId(platform);
@@ -67,6 +83,10 @@ public class SocialOAuthAuthorizationUrlBuilder {
             default -> throw new IllegalArgumentException(
                     "Unsupported social platform: " + platform
             );
+        }
+
+        if (platform == SocialPlatform.YOUTUBE && requestConsent) {
+            builder.queryParam("prompt", "consent");
         }
 
         return builder.build().encode().toUriString();

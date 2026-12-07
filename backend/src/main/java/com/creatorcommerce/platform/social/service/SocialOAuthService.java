@@ -1,6 +1,7 @@
 package com.creatorcommerce.platform.social.service;
 
 import com.creatorcommerce.platform.category.repository.CategoryRepository;
+import com.creatorcommerce.platform.common.exception.ResourceConflictException;
 import com.creatorcommerce.platform.creator.entity.CreatorProfile;
 import com.creatorcommerce.platform.creator.entity.CreatorProfileCategory;
 import com.creatorcommerce.platform.creator.repository.CreatorProfileCategoryRepository;
@@ -10,15 +11,17 @@ import com.creatorcommerce.platform.identity.entity.UserRole;
 import com.creatorcommerce.platform.identity.repository.UserRepository;
 import com.creatorcommerce.platform.social.dto.OAuthStartResponse;
 import com.creatorcommerce.platform.social.dto.SocialOAuthCallbackContext;
+import com.creatorcommerce.platform.social.entity.CreatorPlatformCredential;
 import com.creatorcommerce.platform.social.entity.SocialOAuthTransaction;
 import com.creatorcommerce.platform.social.enums.SocialPlatform;
 import com.creatorcommerce.platform.social.enums.OAuthTransactionStatus;
 import com.creatorcommerce.platform.social.repository.SocialOAuthTransactionRepository;
+import com.creatorcommerce.platform.social.repository.CreatorPlatformCredentialRepository;
+import com.creatorcommerce.platform.social.repository.CreatorPlatformProfileRepository;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.annotation.Propagation;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -27,6 +30,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -42,6 +46,8 @@ public class SocialOAuthService {
     private final CreatorProfileCategoryRepository creatorProfileCategoryRepository;
     private final CategoryRepository categoryRepository;
     private final SocialOAuthTransactionRepository transactionRepository;
+    private final CreatorPlatformCredentialRepository credentialRepository;
+    private final CreatorPlatformProfileRepository platformProfileRepository;
     private final TokenEncryptionService tokenEncryptionService;
     private final SocialOAuthAuthorizationUrlBuilder authorizationUrlBuilder;
     private final SecureRandom secureRandom = new SecureRandom();
@@ -52,6 +58,8 @@ public class SocialOAuthService {
             CreatorProfileCategoryRepository creatorProfileCategoryRepository,
             CategoryRepository categoryRepository,
             SocialOAuthTransactionRepository transactionRepository,
+            CreatorPlatformCredentialRepository credentialRepository,
+            CreatorPlatformProfileRepository platformProfileRepository,
             TokenEncryptionService tokenEncryptionService,
             SocialOAuthAuthorizationUrlBuilder authorizationUrlBuilder
     ) {
@@ -60,6 +68,8 @@ public class SocialOAuthService {
         this.creatorProfileCategoryRepository = creatorProfileCategoryRepository;
         this.categoryRepository = categoryRepository;
         this.transactionRepository = transactionRepository;
+        this.credentialRepository = credentialRepository;
+        this.platformProfileRepository = platformProfileRepository;
         this.tokenEncryptionService = tokenEncryptionService;
         this.authorizationUrlBuilder = authorizationUrlBuilder;
     }
@@ -74,6 +84,7 @@ public class SocialOAuthService {
                     "Platform and category are required."
             );
         }
+        requireEnabledPlatform(platform);
 
         UUID userId = getAuthenticatedUserId();
 
@@ -93,6 +104,21 @@ public class SocialOAuthService {
                 .orElseThrow(() ->
                         new IllegalStateException("Creator profile not found.")
                 );
+
+        // Serialize YouTube initiation against disconnect and callback persistence.
+        if (platform == SocialPlatform.YOUTUBE) {
+            CreatorProfile lockedCreatorProfile = creatorProfileRepository
+                    .findByIdForUpdate(creatorProfile.getId())
+                    .orElseThrow(() -> new IllegalStateException(
+                            "Creator profile is no longer available."));
+            if (lockedCreatorProfile.getUser() == null
+                    || !userId.equals(lockedCreatorProfile.getUser().getId())) {
+                throw new IllegalStateException("Creator profile ownership changed.");
+            }
+        }
+
+        boolean requestConsent = platform == SocialPlatform.YOUTUBE
+                && !hasUsableYouTubeRefreshToken(creatorProfile.getId());
 
         boolean categoryIsSelected =
                 creatorProfileCategoryRepository
@@ -155,7 +181,8 @@ public class SocialOAuthService {
                         platform,
                         state,
                         codeChallenge,
-                        "S256"
+                        "S256",
+                        requestConsent
                 );
 
         return new OAuthStartResponse(
@@ -171,6 +198,9 @@ public class SocialOAuthService {
             SocialPlatform platform,
             String state
     ) {
+        if (platform == SocialPlatform.INSTAGRAM) {
+            throw instagramUnavailable();
+        }
         if (platform == null || state == null
                 || !state.matches("[A-Za-z0-9_-]{43}")) {
             throw new IllegalArgumentException(
@@ -231,7 +261,7 @@ public class SocialOAuthService {
         );
     }
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    @Transactional
     public void completeTransaction(
             String stateHash,
             OAuthTransactionStatus terminalStatus
@@ -279,6 +309,37 @@ public class SocialOAuthService {
                     "Authenticated principal is not a valid user ID."
             );
         }
+    }
+
+    private static void requireEnabledPlatform(SocialPlatform platform) {
+        if (platform == SocialPlatform.INSTAGRAM) {
+            throw instagramUnavailable();
+        }
+    }
+
+    private static ResourceConflictException instagramUnavailable() {
+        return new ResourceConflictException(
+                "Instagram integration is not available in this release.");
+    }
+
+    private boolean hasUsableYouTubeRefreshToken(
+            UUID creatorProfileId) {
+        return platformProfileRepository.findAllByCreatorProfileId(creatorProfileId)
+                .stream()
+                .filter(profile -> profile.getPlatform() == SocialPlatform.YOUTUBE)
+                .map(profile -> credentialRepository.findById(profile.getId()))
+                .flatMap(Optional::stream)
+                .anyMatch(SocialOAuthService::hasUsableRefreshToken);
+    }
+
+    private static boolean hasUsableRefreshToken(
+            CreatorPlatformCredential credential) {
+        return credential.getRefreshTokenCiphertext() != null
+                && !credential.getRefreshTokenCiphertext().isBlank()
+                && credential.getCredentialStatus()
+                != CreatorPlatformCredential.CredentialStatus.INVALID
+                && credential.getCredentialStatus()
+                != CreatorPlatformCredential.CredentialStatus.REVOKED;
     }
 
     private String generateRandomUrlSafeValue(int byteLength) {

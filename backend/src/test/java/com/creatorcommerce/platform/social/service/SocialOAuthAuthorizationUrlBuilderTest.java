@@ -1,5 +1,6 @@
 package com.creatorcommerce.platform.social.service;
 
+import com.creatorcommerce.platform.common.exception.ResourceConflictException;
 import com.creatorcommerce.platform.social.config.SocialOAuthProviderProperties;
 import com.creatorcommerce.platform.social.enums.SocialPlatform;
 import org.junit.jupiter.api.BeforeEach;
@@ -23,39 +24,14 @@ class SocialOAuthAuthorizationUrlBuilderTest {
     }
 
     @Test
-    void buildsInstagramAuthorizationUrl() {
-        String clientId = "instagram-client-id";
-        String redirectUri =
-                "http://localhost:8080/api/social/oauth/instagram/callback?source=test";
-        String state = "test-state";
-
-        when(properties.getClientId(SocialPlatform.INSTAGRAM))
-                .thenReturn(clientId);
-        when(properties.getRedirectUri(SocialPlatform.INSTAGRAM))
-                .thenReturn(redirectUri);
-
-        String url = builder.buildAuthorizationUrl(
-                SocialPlatform.INSTAGRAM,
-                state,
-                "unused-challenge",
-                "S256"
-        );
-
-        assertTrue(url.startsWith(
-                "https://www.instagram.com/oauth/authorize?"
-        ));
-        assertTrue(url.contains("client_id=" + clientId));
-        assertTrue(url.contains("response_type=code"));
-        assertTrue(url.contains("scope=instagram_business_basic"));
-        assertTrue(url.contains("state=" + state));
-        assertTrue(url.contains("redirect_uri="));
-
-        String decodedUrl = URLDecoder.decode(
-                url, StandardCharsets.UTF_8
-        );
-        assertTrue(decodedUrl.contains(redirectUri));
-
-        verify(properties).requireConfigured(SocialPlatform.INSTAGRAM);
+    void rejectsInstagramAuthorizationUrlWithoutReadingProviderConfiguration() {
+        assertThrows(ResourceConflictException.class, () ->
+                builder.buildAuthorizationUrl(
+                        SocialPlatform.INSTAGRAM,
+                        "test-state",
+                        "unused-challenge",
+                        "S256"));
+        verifyNoInteractions(properties);
     }
 
     @Test
@@ -97,5 +73,21 @@ class SocialOAuthAuthorizationUrlBuilderTest {
         assertTrue(decodedUrl.contains(redirectUri));
 
         verify(properties).requireConfigured(SocialPlatform.YOUTUBE);
+    }
+
+    @Test
+    void requestsGoogleConsentOnlyWhenReconnectPolicyRequiresIt() {
+        when(properties.getClientId(SocialPlatform.YOUTUBE))
+                .thenReturn("youtube-client-id");
+        when(properties.getRedirectUri(SocialPlatform.YOUTUBE))
+                .thenReturn("https://example.test/callback");
+
+        String consentUrl = builder.buildAuthorizationUrl(
+                SocialPlatform.YOUTUBE, "state", "challenge", "S256", true);
+        String ordinaryUrl = builder.buildAuthorizationUrl(
+                SocialPlatform.YOUTUBE, "state", "challenge", "S256", false);
+
+        assertTrue(consentUrl.contains("prompt=consent"));
+        assertFalse(ordinaryUrl.contains("prompt=consent"));
     }
 }

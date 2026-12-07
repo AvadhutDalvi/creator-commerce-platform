@@ -1,5 +1,6 @@
 package com.creatorcommerce.platform.social.service;
 
+import com.creatorcommerce.platform.common.exception.ResourceConflictException;
 import com.creatorcommerce.platform.category.entity.Category;
 import com.creatorcommerce.platform.category.repository.CategoryRepository;
 import com.creatorcommerce.platform.creator.entity.CreatorProfile;
@@ -10,10 +11,14 @@ import com.creatorcommerce.platform.identity.entity.User;
 import com.creatorcommerce.platform.identity.entity.UserRole;
 import com.creatorcommerce.platform.identity.repository.UserRepository;
 import com.creatorcommerce.platform.social.dto.OAuthStartResponse;
+import com.creatorcommerce.platform.social.entity.CreatorPlatformCredential;
+import com.creatorcommerce.platform.social.entity.CreatorPlatformProfile;
 import com.creatorcommerce.platform.social.entity.SocialOAuthTransaction;
 import com.creatorcommerce.platform.social.enums.OAuthTransactionStatus;
 import com.creatorcommerce.platform.social.enums.SocialPlatform;
 import com.creatorcommerce.platform.social.repository.SocialOAuthTransactionRepository;
+import com.creatorcommerce.platform.social.repository.CreatorPlatformCredentialRepository;
+import com.creatorcommerce.platform.social.repository.CreatorPlatformProfileRepository;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -41,6 +46,8 @@ class SocialOAuthServiceTest {
     private CreatorProfileCategoryRepository creatorProfileCategoryRepository;
     private CategoryRepository categoryRepository;
     private SocialOAuthTransactionRepository transactionRepository;
+    private CreatorPlatformCredentialRepository credentialRepository;
+    private CreatorPlatformProfileRepository platformProfileRepository;
     private TokenEncryptionService tokenEncryptionService;
     private SocialOAuthAuthorizationUrlBuilder authorizationUrlBuilder;
 
@@ -57,6 +64,8 @@ class SocialOAuthServiceTest {
         categoryRepository = mock(CategoryRepository.class);
         transactionRepository =
                 mock(SocialOAuthTransactionRepository.class);
+        credentialRepository = mock(CreatorPlatformCredentialRepository.class);
+        platformProfileRepository = mock(CreatorPlatformProfileRepository.class);
         tokenEncryptionService = mock(TokenEncryptionService.class);
         authorizationUrlBuilder =
                 mock(SocialOAuthAuthorizationUrlBuilder.class);
@@ -67,6 +76,8 @@ class SocialOAuthServiceTest {
                 creatorProfileCategoryRepository,
                 categoryRepository,
                 transactionRepository,
+                credentialRepository,
+                platformProfileRepository,
                 tokenEncryptionService,
                 authorizationUrlBuilder
         );
@@ -92,6 +103,8 @@ class SocialOAuthServiceTest {
                 creatorProfileCategoryRepository,
                 categoryRepository,
                 transactionRepository,
+                credentialRepository,
+                platformProfileRepository,
                 tokenEncryptionService,
                 authorizationUrlBuilder
         );
@@ -112,9 +125,24 @@ class SocialOAuthServiceTest {
                 creatorProfileCategoryRepository,
                 categoryRepository,
                 transactionRepository,
+                credentialRepository,
+                platformProfileRepository,
                 tokenEncryptionService,
                 authorizationUrlBuilder
         );
+    }
+
+    @Test
+    void rejectsInstagramInitiationBeforeAuthenticationOrPersistence() {
+        assertThrows(ResourceConflictException.class, () ->
+                service.createAuthorizationRequest(
+                        SocialPlatform.INSTAGRAM, UUID.randomUUID()));
+
+        verifyNoInteractions(userRepository, creatorProfileRepository,
+                creatorProfileCategoryRepository, categoryRepository,
+                transactionRepository, credentialRepository,
+                platformProfileRepository, tokenEncryptionService,
+                authorizationUrlBuilder);
     }
 
     @Test
@@ -132,9 +160,45 @@ class SocialOAuthServiceTest {
                 creatorProfileCategoryRepository,
                 categoryRepository,
                 transactionRepository,
+                credentialRepository,
+                platformProfileRepository,
                 tokenEncryptionService,
                 authorizationUrlBuilder
         );
+    }
+
+    @Test
+    void firstTimeYouTubeAuthorizationRequestsConsentForRefreshToken() {
+        assertYouTubeConsentDecision(List.of(), true);
+    }
+
+    @Test
+    void reconnectWithoutUsableRefreshTokenRequestsConsent() {
+        CreatorPlatformProfile disconnectedProfile =
+                mock(CreatorPlatformProfile.class);
+        when(disconnectedProfile.getId()).thenReturn(UUID.randomUUID());
+        when(disconnectedProfile.getPlatform()).thenReturn(SocialPlatform.YOUTUBE);
+
+        assertYouTubeConsentDecision(List.of(disconnectedProfile), true);
+    }
+
+    @Test
+    void existingUsableRefreshTokenDoesNotRequestUnnecessaryConsent() {
+        UUID existingProfileId = UUID.randomUUID();
+        CreatorPlatformProfile existingProfile =
+                mock(CreatorPlatformProfile.class);
+        when(existingProfile.getId()).thenReturn(existingProfileId);
+        when(existingProfile.getPlatform()).thenReturn(SocialPlatform.YOUTUBE);
+        CreatorPlatformCredential existingCredential =
+                mock(CreatorPlatformCredential.class);
+        when(existingCredential.getRefreshTokenCiphertext())
+                .thenReturn("encrypted-refresh-token");
+        when(existingCredential.getCredentialStatus())
+                .thenReturn(CreatorPlatformCredential.CredentialStatus.ACTIVE);
+        when(credentialRepository.findById(existingProfileId))
+                .thenReturn(Optional.of(existingCredential));
+
+        assertYouTubeConsentDecision(List.of(existingProfile), false);
     }
 
     @Test
@@ -159,6 +223,9 @@ class SocialOAuthServiceTest {
         );
 
         CreatorProfile creatorProfile = mock(CreatorProfile.class);
+        User creatorProfileOwner = mock(User.class);
+        when(creatorProfileOwner.getId()).thenReturn(userId);
+        when(creatorProfile.getUser()).thenReturn(creatorProfileOwner);
         Category category = mock(Category.class);
         CreatorProfileCategory selectedCategory =
                 mock(CreatorProfileCategory.class);
@@ -170,6 +237,8 @@ class SocialOAuthServiceTest {
                 .thenReturn(Optional.of(creatorProfile));
 
         when(creatorProfile.getId()).thenReturn(creatorProfileId);
+        when(creatorProfileRepository.findByIdForUpdate(creatorProfileId))
+                .thenReturn(Optional.of(creatorProfile));
 
         when(creatorProfileCategoryRepository
                 .findAllByCreatorProfileId(creatorProfileId))
@@ -189,7 +258,8 @@ class SocialOAuthServiceTest {
                 any(SocialPlatform.class),
                 any(String.class),
                 any(String.class),
-                any(String.class)
+                any(String.class),
+                anyBoolean()
         )).thenReturn("https://example.test/oauth");
 
         OAuthStartResponse response =
@@ -203,6 +273,10 @@ class SocialOAuthServiceTest {
                 );
 
         verify(transactionRepository).save(transactionCaptor.capture());
+        org.mockito.InOrder startOrder = inOrder(
+                creatorProfileRepository, transactionRepository);
+        startOrder.verify(creatorProfileRepository).findByIdForUpdate(creatorProfileId);
+        startOrder.verify(transactionRepository).save(any(SocialOAuthTransaction.class));
 
         SocialOAuthTransaction saved = transactionCaptor.getValue();
 
@@ -251,6 +325,58 @@ class SocialOAuthServiceTest {
 
         assertEquals(43, response.state().length());
         assertEquals(43, response.codeChallenge().length());
+    }
+
+    private void assertYouTubeConsentDecision(
+            List<CreatorPlatformProfile> existingProfiles,
+            boolean expectedConsent) {
+        UUID userId = UUID.randomUUID();
+        UUID creatorProfileId = UUID.randomUUID();
+        UUID categoryId = UUID.randomUUID();
+
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(
+                        userId.toString(), null, List.of()
+                )
+        );
+
+        User user = new User(
+                "Test Creator", "consent-test@example.com", "hashed-password",
+                UserRole.CREATOR);
+        CreatorProfile creatorProfile = mock(CreatorProfile.class);
+        User profileOwner = mock(User.class);
+        when(profileOwner.getId()).thenReturn(userId);
+        when(creatorProfile.getUser()).thenReturn(profileOwner);
+        when(creatorProfile.getId()).thenReturn(creatorProfileId);
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(creatorProfileRepository.findByUserId(userId))
+                .thenReturn(Optional.of(creatorProfile));
+        when(creatorProfileRepository.findByIdForUpdate(creatorProfileId))
+                .thenReturn(Optional.of(creatorProfile));
+        when(platformProfileRepository.findAllByCreatorProfileId(creatorProfileId))
+                .thenReturn(existingProfiles);
+
+        Category category = mock(Category.class);
+        when(category.getId()).thenReturn(categoryId);
+        CreatorProfileCategory selectedCategory = mock(CreatorProfileCategory.class);
+        when(selectedCategory.getCategory()).thenReturn(category);
+        when(creatorProfileCategoryRepository.findAllByCreatorProfileId(creatorProfileId))
+                .thenReturn(List.of(selectedCategory));
+        when(categoryRepository.findAllByIdInAndActiveTrue(Set.of(categoryId)))
+                .thenReturn(List.of(category));
+
+        when(tokenEncryptionService.encrypt(any(String.class)))
+                .thenReturn("encrypted-verifier");
+        when(authorizationUrlBuilder.buildAuthorizationUrl(
+                eq(SocialPlatform.YOUTUBE), any(String.class), any(String.class),
+                eq("S256"), eq(expectedConsent)))
+                .thenReturn("https://example.test/oauth");
+
+        service.createAuthorizationRequest(SocialPlatform.YOUTUBE, categoryId);
+
+        verify(authorizationUrlBuilder).buildAuthorizationUrl(
+                eq(SocialPlatform.YOUTUBE), any(String.class), any(String.class),
+                eq("S256"), eq(expectedConsent));
     }
     @Test
     void validCallbackStateIsConsumedAndReturnsContext() throws Exception {

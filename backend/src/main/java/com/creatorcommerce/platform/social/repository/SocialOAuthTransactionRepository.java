@@ -40,4 +40,16 @@ public interface SocialOAuthTransactionRepository
             @Param("stateHash") String stateHash,
             @Param("terminalStatus") String terminalStatus
     );
+
+    @Transactional
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query(value = """
+            UPDATE social_oauth_transactions
+            SET status = 'CANCELLED',
+                completed_at = CURRENT_TIMESTAMP
+            WHERE user_id = :userId
+              AND platform = 'YOUTUBE'
+              AND status IN ('PENDING', 'PROCESSING')
+            """, nativeQuery = true)
+    int cancelOpenYouTubeTransactions(@Param("userId") UUID userId);
 }

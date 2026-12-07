@@ -1,17 +1,23 @@
 package com.creatorcommerce.platform.social.service;
 
 import com.creatorcommerce.platform.social.dto.SocialProviderIdentity;
+import com.creatorcommerce.platform.common.exception.ResourceConflictException;
 import com.creatorcommerce.platform.social.enums.SocialPlatform;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
 
+import java.net.SocketTimeoutException;
+
 import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.http.HttpMethod.GET;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.*;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 class SocialProviderIdentityClientTest {
@@ -38,10 +44,18 @@ class SocialProviderIdentityClientTest {
     void shouldRejectBlankAccessToken() {
         assertThrows(
                 IllegalArgumentException.class,
-                () -> client.fetchIdentity(SocialPlatform.INSTAGRAM, " ")
+                () -> client.fetchIdentity(SocialPlatform.YOUTUBE, " ")
         );
     }
 
+    @Test
+    void rejectsInstagramIdentityLookupWithoutHttpRequest() {
+        assertThrows(ResourceConflictException.class, () ->
+                client.fetchIdentity(SocialPlatform.INSTAGRAM, "access-token-placeholder"));
+        server.verify();
+    }
+
+    @Disabled("Instagram identity retrieval is disabled; rejection is covered separately.")
     @Test
     void shouldFetchInstagramIdentity() {
         server.expect(requestTo(
@@ -76,6 +90,7 @@ class SocialProviderIdentityClientTest {
         server.verify();
     }
 
+    @Disabled("Instagram identity retrieval is disabled; rejection is covered separately.")
     @Test
     void shouldRejectInstagramResponseWithoutAccountId() {
         server.expect(requestTo(
@@ -103,7 +118,7 @@ class SocialProviderIdentityClientTest {
     @Test
 void shouldFetchYouTubeChannelIdentity() {
     server.expect(requestTo(
-                    "https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics&mine=true"))
+                    "https://youtube.googleapis.com/youtube/v3/channels?part=snippet,statistics&mine=true&maxResults=50"))
             .andExpect(method(GET))
             .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer youtube-token"))
             .andRespond(withSuccess(
@@ -146,7 +161,7 @@ void shouldFetchYouTubeChannelIdentity() {
 @Test
 void shouldHandleHiddenYouTubeSubscriberCount() {
     server.expect(requestTo(
-                    "https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics&mine=true"))
+                    "https://youtube.googleapis.com/youtube/v3/channels?part=snippet,statistics&mine=true&maxResults=50"))
             .andRespond(withSuccess(
                     """
                     {
@@ -177,7 +192,7 @@ void shouldHandleHiddenYouTubeSubscriberCount() {
 @Test
 void shouldRejectEmptyYouTubeChannelList() {
     server.expect(requestTo(
-                    "https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics&mine=true"))
+                    "https://youtube.googleapis.com/youtube/v3/channels?part=snippet,statistics&mine=true&maxResults=50"))
             .andRespond(withSuccess(
                     """
                     {
@@ -188,7 +203,7 @@ void shouldRejectEmptyYouTubeChannelList() {
             ));
 
     assertThrows(
-            IllegalStateException.class,
+            SocialOAuthActionRequiredException.class,
             () -> client.fetchIdentity(
                     SocialPlatform.YOUTUBE,
                     "youtube-token"
@@ -201,7 +216,7 @@ void shouldRejectEmptyYouTubeChannelList() {
 @Test
 void shouldRejectYouTubeResponseWithoutChannelId() {
     server.expect(requestTo(
-                    "https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics&mine=true"))
+                    "https://youtube.googleapis.com/youtube/v3/channels?part=snippet,statistics&mine=true&maxResults=50"))
             .andRespond(withSuccess(
                     """
                     {
@@ -225,6 +240,124 @@ void shouldRejectYouTubeResponseWithoutChannelId() {
             )
     );
 
+    server.verify();
+}
+
+@Test
+void shouldRejectMultipleYouTubeChannelsWithoutSelectingOne() {
+    server.expect(requestTo(
+                    "https://youtube.googleapis.com/youtube/v3/channels?part=snippet,statistics&mine=true&maxResults=50"))
+            .andRespond(withSuccess(
+                    """
+                    {
+                      "items": [
+                        {"id": "UC111", "snippet": {"title": "Channel One"}},
+                        {"id": "UC222", "snippet": {"title": "Channel Two"}}
+                      ]
+                    }
+                    """,
+                    MediaType.APPLICATION_JSON
+            ));
+
+    SocialOAuthActionRequiredException exception = assertThrows(
+            SocialOAuthActionRequiredException.class,
+            () -> client.fetchIdentity(SocialPlatform.YOUTUBE, "youtube-token")
+    );
+
+    assertTrue(exception.getMessage().contains("multiple YouTube channels"));
+    assertFalse(exception.getMessage().contains("UC111"));
+    assertFalse(exception.getMessage().contains("UC222"));
+    server.verify();
+}
+
+@Test
+void shouldRejectYouTubeChannelPageWhenMoreResultsAreAvailable() {
+    server.expect(requestTo(
+                    "https://youtube.googleapis.com/youtube/v3/channels?part=snippet,statistics&mine=true&maxResults=50"))
+            .andRespond(withSuccess(
+                    """
+                    {
+                      "nextPageToken": "additional-page",
+                      "items": [
+                        {"id": "UC111", "snippet": {"title": "Channel One"}}
+                      ]
+                    }
+                    """,
+                    MediaType.APPLICATION_JSON
+            ));
+
+    assertThrows(
+            SocialOAuthActionRequiredException.class,
+            () -> client.fetchIdentity(SocialPlatform.YOUTUBE, "youtube-token")
+    );
+    server.verify();
+}
+
+@Test
+void shouldSanitizeYouTubeProviderErrorBody() {
+    String sensitiveProviderBody =
+            "{\"error\":{\"message\":\"access-token-marker refresh-token-marker\"}}";
+    server.expect(requestTo(
+                    "https://youtube.googleapis.com/youtube/v3/channels?part=snippet,statistics&mine=true&maxResults=50"))
+            .andRespond(withStatus(HttpStatus.FORBIDDEN)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(sensitiveProviderBody));
+
+    SocialProviderIdentityException exception = assertThrows(
+            SocialProviderIdentityException.class,
+            () -> client.fetchIdentity(SocialPlatform.YOUTUBE, "youtube-token")
+    );
+
+    assertEquals(
+            SocialProviderIdentityException.Kind.INVALID_CREDENTIALS,
+            exception.getKind()
+    );
+    assertFalse(exception.getMessage().contains("access-token-marker"));
+    assertFalse(exception.getMessage().contains("refresh-token-marker"));
+    assertNull(exception.getCause());
+    server.verify();
+}
+
+@Test
+void shouldClassifyYouTubeHttp408AsTransientWithoutLeakingBody() {
+    String sensitiveProviderBody =
+            "{\"error\":{\"message\":\"refresh-token-marker client-secret-marker\"}}";
+    server.expect(requestTo(
+                    "https://youtube.googleapis.com/youtube/v3/channels?part=snippet,statistics&mine=true&maxResults=50"))
+            .andRespond(withStatus(HttpStatus.REQUEST_TIMEOUT)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(sensitiveProviderBody));
+
+    SocialProviderIdentityException exception = assertThrows(
+            SocialProviderIdentityException.class,
+            () -> client.fetchIdentity(SocialPlatform.YOUTUBE, "youtube-token")
+    );
+
+    assertEquals(SocialProviderIdentityException.Kind.TRANSIENT, exception.getKind());
+    assertFalse(exception.getMessage().contains("refresh-token-marker"));
+    assertFalse(exception.getMessage().contains("client-secret-marker"));
+    assertNull(exception.getCause());
+    server.verify();
+}
+
+@Test
+void shouldSanitizeYouTubeTimeoutFailure() {
+    server.expect(requestTo(
+                    "https://youtube.googleapis.com/youtube/v3/channels?part=snippet,statistics&mine=true&maxResults=50"))
+            .andRespond(org.springframework.test.web.client.response.MockRestResponseCreators
+                    .withException(new SocketTimeoutException(
+                            "access-token-marker refresh-token-marker client-secret-marker")));
+
+    SocialProviderIdentityException exception = assertThrows(
+            SocialProviderIdentityException.class,
+            () -> client.fetchIdentity(SocialPlatform.YOUTUBE, "youtube-token")
+    );
+
+    assertEquals(SocialProviderIdentityException.Kind.TRANSIENT, exception.getKind());
+    assertFalse(exception.getMessage().contains("access-token-marker"));
+    assertFalse(exception.getMessage().contains("refresh-token-marker"));
+    assertFalse(exception.getMessage().contains("client-secret-marker"));
+    assertNull(exception.getCause());
     server.verify();
 }
 }

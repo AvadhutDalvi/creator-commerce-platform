@@ -1,10 +1,10 @@
 # Entity Relationship Diagram (ERD)
 
 **Project:** Creator–Business Marketplace  
-**Status:** MVP design  
-**Canonical source:** `database-design.md` (column names and business rules follow that document)
+**Status:** Updated target ERD (existing migrations V1–V9 plus proposed social-integration V10)
+**Canonical source:** `database-design.md` for existing MVP schema; proposed V10 social-integration fields are identified as planned and must be finalized before migration.
 
-This document visualizes the MVP database structure. Diagrams are split by domain for readability on GitHub. The overview shows the main cross-module relationships; domain diagrams show key columns and detailed relationships.
+This document visualizes the current database schema and proposed target design. Existing migration-backed tables and planned social-integration changes are identified separately. Diagrams are split by domain for readability on GitHub. The overview shows the main cross-module relationships; domain diagrams show key columns and detailed relationships.
 
 > **Notation:** `||` = exactly one, `o|` = zero or one, `o{` = zero or many, `|{` = one or many. `PK` = primary key, `FK` = foreign key, `UK` = unique.
 
@@ -19,6 +19,12 @@ erDiagram
     USERS ||--o{ NOTIFICATIONS : receives
     USERS ||--o{ AUDIT_EVENTS : performs
     CREATOR_PROFILES ||--o{ CREATOR_PLATFORM_PROFILES : links
+    CATEGORIES ||--o{ CREATOR_PROFILE_CATEGORIES : classifies_creators
+    CREATOR_PROFILES ||--o{ CREATOR_PROFILE_CATEGORIES : has_categories
+    CATEGORIES ||--o{ CREATOR_PLATFORM_PROFILES : categorizes_social_account
+    CREATOR_PLATFORM_PROFILES ||--o| CREATOR_PLATFORM_CREDENTIALS : stores_credentials
+    USERS ||--o{ SOCIAL_OAUTH_TRANSACTIONS : initiates_oauth
+    CATEGORIES ||--o{ SOCIAL_OAUTH_TRANSACTIONS : selected_category
     CREATOR_PROFILES ||--o{ CREATOR_PORTFOLIO_ITEMS : showcases
     CREATOR_PROFILES ||--o{ APPLICATIONS : submits
     BUSINESS_PROFILES ||--o{ CAMPAIGNS : creates
@@ -38,11 +44,11 @@ erDiagram
     PAYMENT_ATTEMPTS ||--o{ PROVIDER_WEBHOOK_EVENTS : may_generate
 ```
 
-The detailed diagrams below cover all 25 MVP tables. Some operational records, such as outbox events, identify an aggregate through its type and ID rather than a conventional foreign key.
+The existing MVP schema contains 27 tables after categories were introduced in V8 and creator-category assignments in V9. The proposed social-integration design adds two tables, for a target of 29 tables. The proposed V10 additions are design-level until reviewed and implemented. Some operational records, such as outbox events, identify an aggregate through its type and ID rather than a conventional foreign key.
 
 ## 2. Identity and profiles
 
-Tables: `users`, `creator_profiles`, `business_profiles`, `creator_platform_profiles`, `creator_portfolio_items`.
+Tables: `users`, `creator_profiles`, `business_profiles`, `creator_platform_profiles`, `creator_portfolio_items`. Social-account credential and OAuth transaction tables are detailed in Section 3.
 
 ```mermaid
 erDiagram
@@ -64,7 +70,7 @@ erDiagram
         string bio
         string profile_image_url
         string location
-        string primary_category
+        string primary_category "legacy after V9; confirm column remains"
         datetime created_at
         datetime updated_at
     }
@@ -83,11 +89,16 @@ erDiagram
     CREATOR_PLATFORM_PROFILES {
         uuid id PK
         uuid creator_profile_id FK
+        uuid category_id FK "planned V10; required"
         string platform
+        string provider_account_id "planned V10; stable provider ID"
         string platform_username
         string profile_url
         bigint follower_count
-        boolean is_verified
+        boolean is_verified "provider public badge only"
+        string connection_status "planned V10"
+        datetime ownership_verified_at "planned V10"
+        datetime last_synced_at "planned V10"
         datetime created_at
         datetime updated_at
     }
@@ -103,12 +114,83 @@ erDiagram
     USERS ||--o| CREATOR_PROFILES : has
     USERS ||--o| BUSINESS_PROFILES : owns
     CREATOR_PROFILES ||--o{ CREATOR_PLATFORM_PROFILES : links
+    CATEGORIES ||--o{ CREATOR_PLATFORM_PROFILES : categorizes
     CREATOR_PROFILES ||--o{ CREATOR_PORTFOLIO_ITEMS : showcases
 ```
 
-**Rules:** Email is unique case-insensitively. One role per account in the MVP (`CREATOR`, `BUSINESS_OWNER`, `ADMIN`). A creator account may have one creator profile; a business-owner account may own one business profile. Both profile `user_id` columns are unique foreign keys. Enforce unique `(creator_profile_id, platform, platform_username)` and non-negative follower counts.
+**Updated profile rules:** V9 introduces normalized creator categories through `creator_profile_categories`; `creator_profiles.primary_category` is legacy and should be marked as such if it remains physically present. A social account belongs to one creator and exactly one selected category. `is_verified` represents the provider's public verification badge only; OAuth ownership verification is represented by `ownership_verified_at`. Provider account IDs are stable identifiers and must not be inferred from usernames. Enforce uniqueness of `(platform, provider_account_id)` globally and retain the existing normalized creator/platform/username uniqueness rule. Non-negative follower counts remain required.
 
-## 3. Verification
+**Identity and profile rules:** Email is unique case-insensitively. One role per account in the MVP (`CREATOR`, `BUSINESS_OWNER`, `ADMIN`). A creator account may have one creator profile; a business-owner account may own one business profile. Both profile `user_id` columns are unique foreign keys. Enforce unique `(creator_profile_id, platform, platform_username)` and non-negative follower counts.
+
+## 3. Categories and social integrations
+
+Existing category tables were added in V8 and V9. The social integration additions below are proposed for V10 and are not yet migration-backed.
+
+```mermaid
+erDiagram
+    CATEGORIES {
+        uuid id PK
+    }
+    CREATOR_PROFILE_CATEGORIES {
+        uuid creator_profile_id PK,FK
+        uuid category_id PK,FK
+    }
+    CREATOR_PLATFORM_PROFILES {
+        uuid id PK
+        uuid creator_profile_id FK
+        uuid category_id FK "planned V10"
+        string platform
+        string provider_account_id UK "planned V10"
+        string platform_username
+        string profile_url
+        bigint follower_count
+        boolean is_verified
+        string connection_status "planned V10"
+        datetime ownership_verified_at "planned V10"
+        datetime last_synced_at "planned V10"
+    }
+    CREATOR_PLATFORM_CREDENTIALS {
+        uuid creator_platform_profile_id PK,FK "planned V10"
+        string access_token_ciphertext
+        string refresh_token_ciphertext "nullable/provider-specific"
+        datetime token_expires_at
+        string granted_scopes
+        string credential_status
+        datetime last_refreshed_at
+        integer key_version
+        datetime created_at
+        datetime updated_at
+    }
+    SOCIAL_OAUTH_TRANSACTIONS {
+        string state_hash PK "planned V10"
+        uuid user_id FK
+        uuid category_id FK
+        string platform
+        string status
+        datetime expires_at
+        datetime processing_started_at
+        datetime completed_at
+        string pkce_verifier_ciphertext "nullable; provider-dependent"
+        datetime created_at
+    }
+    CREATOR_PROFILES ||--o{ CREATOR_PROFILE_CATEGORIES : categorized_by
+    CATEGORIES ||--o{ CREATOR_PROFILE_CATEGORIES : assigned_to
+    CREATOR_PROFILES ||--o{ CREATOR_PLATFORM_PROFILES : owns
+    CATEGORIES ||--o{ CREATOR_PLATFORM_PROFILES : selected_for
+    CREATOR_PLATFORM_PROFILES ||--o| CREATOR_PLATFORM_CREDENTIALS : has_secure_credentials
+    USERS ||--o{ SOCIAL_OAUTH_TRANSACTIONS : starts
+    CATEGORIES ||--o{ SOCIAL_OAUTH_TRANSACTIONS : selected_during_connect
+```
+
+**Social integration rules:** OAuth transactions are short-lived, single-use, user-bound, and store a hash of the state value rather than raw state. Only create or update a social-account record after the provider account is successfully verified. Store access and refresh tokens encrypted at rest; encryption keys remain outside the database. Never expose tokens to the frontend or logs. Reconnecting the same provider account reuses its existing account row and category unless the creator explicitly changes the category. A provider account must not be linked to another creator. Disconnect retains the account record and history while setting `DISCONNECTED`; provider revocation and reauthentication-required states remain distinct.
+
+### Connection and OAuth transaction states
+
+- Social account: `CONNECTED`, `REAUTH_REQUIRED`, `DISCONNECTED`, `REVOKED`.
+- OAuth transaction: `PENDING`, `PROCESSING`, `SUCCEEDED`, `FAILED`, `EXPIRED`, `CANCELLED`.
+- Provider ownership verification proves control/access to the provider account; it does not establish legal identity.
+
+## 4. Verification
 
 Tables: `verification_applications`, `verification_documents`, `verification_decisions`.
 
@@ -156,7 +238,7 @@ erDiagram
 
 **Rules:** Keep application history. Only one application per user may be pending. Keep `account_type`, review timestamps, document metadata, and individual reviewer decisions as represented in the diagram. A resubmission may reference the previous application through `previous_application_id`.
 
-## 4. Campaigns and applications
+## 5. Campaigns and applications
 
 Tables: `campaigns`, `applications`.
 
@@ -202,7 +284,7 @@ erDiagram
 
 **Rules:** Every campaign requires admin approval before publication. Enforce unique `(campaign_id, creator_profile_id)`. Budget (`budget_minor`) and creator capacity are hard limits. Campaigns also include category and date range; application proposals retain currency and `applied_at`. Only confirmed, non-cancelled collaborations consume budget and capacity; cancellation releases both in the same transaction.
 
-## 5. Collaborations and negotiations
+## 6. Collaborations and negotiations
 
 Tables: `collaborations`, `offer_versions`, `offer_acceptances`.
 
@@ -269,7 +351,7 @@ erDiagram
 
 **Rules:** A collaboration is created when a business accepts an application and begins in `NEGOTIATING`. Each offer/counteroffer is a new immutable version; `version_number` is unique per collaboration. The current-offer pointer must reference a version belonging to that collaboration (enforce with a composite foreign key or equivalent database-level constraint). The offer creator and both acceptors must be participants. Both participants must explicitly accept the same current, unexpired version before confirmation. Default offer expiry is seven calendar days. The accepted offer's revision limit is copied to each deliverable.
 
-## 6. Deliverables, submissions, revisions, disputes, and reviews
+## 7. Deliverables, submissions, revisions, disputes, and reviews
 
 Tables: `deliverables`, `deliverable_submissions`, `deliverable_files`, `revision_requests`, `disputes`, `reviews`.
 
@@ -354,7 +436,7 @@ erDiagram
 
 **Rules:** A deliverable is an agreed work item; every resubmission creates a new submission row. Each deliverable has its own revision limit copied from the accepted offer; the MVP maximum is two revision requests per deliverable. A revision request refers to the specific submission being reviewed. Only the business participant can approve or request revisions. Either participant can raise a dispute; an open dispute pauses automatic approval. Business review is five calendar days, reminder on day three, then a two-day grace period; automatic approval after day seven occurs only if no dispute is open. Reviews are double-blind until both participants submit or the reveal deadline expires. One review per reviewer per collaboration; reviews only after completion.
 
-## 7. Payments
+## 8. Payments
 
 Tables: `payment_obligations`, `payment_attempts`, `provider_webhook_events`.
 
@@ -404,7 +486,7 @@ erDiagram
 
 **Rules:** One full-amount payment obligation per collaboration; multiple attempts per obligation. Razorpay Checkout is used in test mode. Work starts only after payment is verified as captured. Failed attempts do not erase the obligation and may be retried. Enforce unique `(provider, provider_event_id)` for webhook idempotency; retain event type, processing status, receive/process timestamps, and processing error. The webhook's payment-attempt reference may be null when an event cannot yet be associated. No escrow, wallet, split settlement, milestone payments, or automated creator payouts in the MVP; creator payout is manual and outside the platform.
 
-## 8. Platform operations
+## 9. Platform operations
 
 Tables: `notifications`, `audit_events`, `outbox_events`.
 
@@ -453,7 +535,7 @@ erDiagram
 
 **Rules:** Notifications are user-scoped and support read/unread state, with optional polymorphic reference fields. Audit records include actor, action/entity metadata, and IP address. Audit events are append-only. Outbox events are written in the same transaction as the business change. A PostgreSQL-backed worker processes events with retries and lease/lock support; RabbitMQ is deferred. `aggregate_type` and `aggregate_id` are intentionally polymorphic, not conventional foreign keys.
 
-## 9. Cross-table integrity rules
+## 10. Cross-table integrity rules
 
 1. **Participant consistency:** Collaboration creator/business profiles must match the creator and business profiles on its application and campaign.
 2. **Current offer integrity:** `collaborations.current_offer_version_id` must point to an offer version belonging to that collaboration.
@@ -466,19 +548,27 @@ erDiagram
 9. **Automatic approval:** Do not automatically approve while an open dispute exists for the relevant collaboration/submission.
 10. **Review eligibility:** Reviews are allowed only after completion and remain hidden until both reviews are submitted or the reveal deadline is reached.
 
-## 10. Table inventory
+11. **Social account ownership:** A provider account ID is globally unique per platform and cannot be attached to multiple creators.
+12. **OAuth transaction safety:** State is hashed, user-bound, short-lived, and single-use; reject expired, replayed, or mismatched callbacks.
+13. **Credential separation:** Credentials are stored separately from public social-account data, encrypted at rest, and never returned to clients or logs.
+14. **Category assignment:** Every connected social account has exactly one category; category changes require an explicit creator action.
+15. **Reconnect/disconnect:** Reconnect the same provider account by updating the existing row; disconnect retains the row and history.
+
+## 11. Table inventory
 
 | Module | Tables | Count |
 |---|---|---:|
 | Identity and profiles | `users`, `creator_profiles`, `business_profiles`, `creator_platform_profiles`, `creator_portfolio_items` | 5 |
+| Categories (V8–V9) | `categories`, `creator_profile_categories` | 2 |
+| Social integration (proposed V10) | `creator_platform_credentials`, `social_oauth_transactions` | 2 |
 | Verification | `verification_applications`, `verification_documents`, `verification_decisions` | 3 |
 | Campaigns and applications | `campaigns`, `applications` | 2 |
 | Collaborations and negotiations | `collaborations`, `offer_versions`, `offer_acceptances` | 3 |
 | Deliverables, revisions, disputes, reviews | `deliverables`, `deliverable_submissions`, `deliverable_files`, `revision_requests`, `disputes`, `reviews` | 6 |
 | Payments | `payment_obligations`, `payment_attempts`, `provider_webhook_events` | 3 |
 | Platform operations | `notifications`, `audit_events`, `outbox_events` | 3 |
-| **Total** | | **25** |
+| **Total** | | **29** |
 
-## 11. Implementation note
+## 12. Implementation note
 
-This ERD is a logical design aid and must remain consistent with `database-design.md`. Exact SQL types, nullability, check constraints, indexes, delete behavior, and composite foreign keys must be finalized in Flyway migration scripts. A visual Mermaid relationship is not a substitute for implementing and testing the corresponding database constraint or transactional invariant.
+This ERD is a logical design aid and must remain consistent with `database-design.md` and applied Flyway migrations. V8 (`categories`) and V9 (`creator_profile_categories`) are migration-backed. The two social-integration tables and the marked V10 fields are proposed design, not yet applied. Before creating V10, reconcile exact names and SQL types against the final schema; finalize nullability, check constraints, indexes, delete behavior, token encryption/key management, OAuth transaction cleanup, and provider-specific refresh/revoke behavior. A visual Mermaid relationship is not a substitute for implementing and testing the corresponding database constraint or transactional invariant.

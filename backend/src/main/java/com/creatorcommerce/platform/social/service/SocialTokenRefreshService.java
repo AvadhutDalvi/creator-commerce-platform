@@ -1,5 +1,6 @@
 package com.creatorcommerce.platform.social.service;
 
+import com.creatorcommerce.platform.common.exception.ResourceConflictException;
 import com.creatorcommerce.platform.social.dto.OAuthTokenResponse;
 import com.creatorcommerce.platform.social.entity.CreatorPlatformCredential;
 import com.creatorcommerce.platform.social.entity.CreatorPlatformProfile;
@@ -57,6 +58,10 @@ public class SocialTokenRefreshService {
         CreatorPlatformProfile profile = credential.getCreatorPlatformProfile();
         if (profile == null || profile.getId() == null) {
             throw new IllegalStateException("Social credential has no profile.");
+        }
+        if (profile.getPlatform() == SocialPlatform.INSTAGRAM) {
+            throw new ResourceConflictException(
+                    "Instagram integration is not available in this release.");
         }
         if (profile.getConnectionStatus() == SocialConnectionStatus.DISCONNECTED
                 || profile.getConnectionStatus() == SocialConnectionStatus.REVOKED

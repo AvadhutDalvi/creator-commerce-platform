@@ -78,7 +78,9 @@ public class CreatorPlatformCredential {
             String[] grantedScopes,
             Integer keyVersion) {
         this.creatorPlatformProfile = creatorPlatformProfile;
-        this.id = creatorPlatformProfile == null ? null : creatorPlatformProfile.getId();
+        // @MapsId derives this shared key from the associated profile on persist.
+        // Leave the ID unset so Spring Data treats this credential as new and calls persist,
+        // rather than merging a new derived-identity entity.
         this.accessTokenCiphertext = accessTokenCiphertext;
         this.refreshTokenCiphertext = refreshTokenCiphertext;
         this.tokenExpiresAt = tokenExpiresAt;
