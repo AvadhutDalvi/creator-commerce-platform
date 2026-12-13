@@ -8,6 +8,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.BindingResult;
 import org.springframework.validation.FieldError;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 
 import java.util.List;
@@ -192,6 +193,24 @@ class GlobalExceptionHandlerTest {
 
         assertEquals("Email is required", errors.get("email"));
         assertEquals("Name is required", errors.get("name"));
+    }
+
+    @Test
+    void shouldHandleMethodNotSupportedExceptionWith405() {
+
+        HttpRequestMethodNotSupportedException exception =
+                new HttpRequestMethodNotSupportedException("DELETE", List.of("GET"));
+
+        ResponseEntity<ApiResponse<Void>> response =
+                handler.handleMethodNotSupportedException(exception);
+
+        assertEquals(HttpStatus.METHOD_NOT_ALLOWED, response.getStatusCode());
+        assertNotNull(response.getBody());
+        assertFalse(response.getBody().success());
+        assertEquals("HTTP method not allowed for this endpoint",
+                response.getBody().message());
+        assertNull(response.getBody().data());
+        assertNotNull(response.getBody().timestamp());
     }
 
 }
