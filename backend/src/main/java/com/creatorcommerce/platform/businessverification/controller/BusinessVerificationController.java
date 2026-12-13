@@ -1,0 +1,61 @@
+package com.creatorcommerce.platform.businessverification.controller;
+
+import com.creatorcommerce.platform.businessverification.dto.BusinessVerificationApplicationResponse;
+import com.creatorcommerce.platform.businessverification.dto.BusinessVerificationCurrentResponse;
+import com.creatorcommerce.platform.businessverification.service.BusinessVerificationDraftService;
+import com.creatorcommerce.platform.businessverification.service.BusinessVerificationHistoryService;
+import com.creatorcommerce.platform.businessverification.service.BusinessVerificationQueryService;
+import com.creatorcommerce.platform.common.response.ApiResponse;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
+
+@RestController
+@RequestMapping("/api/business/verification")
+public class BusinessVerificationController {
+
+    private final BusinessVerificationDraftService draftService;
+    private final BusinessVerificationQueryService queryService;
+    private final BusinessVerificationHistoryService historyService;
+
+    public BusinessVerificationController(
+            BusinessVerificationDraftService draftService,
+            BusinessVerificationQueryService queryService,
+            BusinessVerificationHistoryService historyService
+    ) {
+        this.draftService = draftService;
+        this.queryService = queryService;
+        this.historyService = historyService;
+    }
+
+    @PostMapping("/applications")
+    @PreAuthorize("hasRole('BUSINESS_OWNER')")
+    public ResponseEntity<ApiResponse<BusinessVerificationApplicationResponse>> createDraft() {
+        BusinessVerificationApplicationResponse draft = draftService.createDraft();
+        return ResponseEntity
+                .status(HttpStatus.CREATED)
+                .body(ApiResponse.success("Business verification draft created successfully", draft));
+    }
+
+    @GetMapping("/current")
+    @PreAuthorize("hasRole('BUSINESS_OWNER')")
+    public ResponseEntity<ApiResponse<BusinessVerificationCurrentResponse>> getCurrentStatus() {
+        BusinessVerificationCurrentResponse current = queryService.getCurrentApplication();
+        return ResponseEntity.ok(
+                ApiResponse.success("Business verification status fetched successfully", current));
+    }
+
+    @GetMapping("/applications")
+    @PreAuthorize("hasRole('BUSINESS_OWNER')")
+    public ResponseEntity<ApiResponse<List<BusinessVerificationApplicationResponse>>> getApplicationHistory() {
+        List<BusinessVerificationApplicationResponse> history = historyService.getApplicationHistory();
+        return ResponseEntity.ok(
+                ApiResponse.success("Business verification history fetched successfully", history));
+    }
+}
