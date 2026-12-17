@@ -1,8 +1,8 @@
 # Entity Relationship Diagram (ERD)
 
 **Project:** Creator–Business Marketplace  
-**Status:** Updated target ERD (existing migrations V1–V9 plus proposed social-integration V10)
-**Canonical source:** `database-design.md` for existing MVP schema; proposed V10 social-integration fields are identified as planned and must be finalized before migration.
+**Verification scope** — Updated through V14. Other module diagrams include historical design notes.
+Use Flyway migrations for the physical schema and [database design](database-design.md) for lifecycle rules.
 
 This document visualizes the current database schema and proposed target design. Existing migration-backed tables and planned social-integration changes are identified separately. Diagrams are split by domain for readability on GitHub. The overview shows the main cross-module relationships; domain diagrams show key columns and detailed relationships.
 
@@ -44,7 +44,7 @@ erDiagram
     PAYMENT_ATTEMPTS ||--o{ PROVIDER_WEBHOOK_EVENTS : may_generate
 ```
 
-The existing MVP schema contains 27 tables after categories were introduced in V8 and creator-category assignments in V9. The proposed social-integration design adds two tables, for a target of 29 tables. The proposed V10 additions are design-level until reviewed and implemented. Some operational records, such as outbox events, identify an aggregate through its type and ID rather than a conventional foreign key.
+V1–V14 define 32 application tables, including the two V11 checklist tables and the V14 upload-operation table. The Flyway history table is excluded.
 
 ## 2. Identity and profiles
 
@@ -192,16 +192,30 @@ erDiagram
 
 ## 4. Verification
 
-Tables: `verification_applications`, `verification_documents`, `verification_decisions`.
+Verification uses `verification_applications`, `verification_documents`, `verification_decisions`, `verification_checklist_versions`, `verification_checklist_items`, `verification_document_upload_operations`.
 
 ```mermaid
 erDiagram
     USERS {
         uuid id PK
     }
+    VERIFICATION_CHECKLIST_VERSIONS {
+        uuid id PK
+        int version_number UK
+        string status
+    }
+    VERIFICATION_CHECKLIST_ITEMS {
+        uuid id PK
+        uuid checklist_version_id FK
+        string document_type
+        boolean is_required
+        int display_order
+    }
     VERIFICATION_APPLICATIONS {
         uuid id PK
         uuid user_id FK
+        uuid business_profile_id FK
+        uuid checklist_version_id FK
         uuid previous_application_id FK
         string account_type
         string status
@@ -219,6 +233,39 @@ erDiagram
         string content_type
         bigint size_bytes
         datetime uploaded_at
+        string document_status
+        string storage_provider
+        string provider_asset_id
+        string resource_type
+        string delivery_type
+        string content_sha256
+        uuid replaces_document_id FK
+        datetime replaced_at
+        datetime asset_deleted_at
+    }
+    VERIFICATION_DOCUMENT_UPLOAD_OPERATIONS {
+        uuid id PK
+        uuid verification_application_id FK
+        string document_type
+        uuid idempotency_key "unique within application"
+        string request_fingerprint
+        string file_name
+        bigint size_bytes
+        string content_sha256
+        string storage_provider
+        string object_key UK
+        string provider_asset_id UK
+        uuid replaces_document_id FK
+        uuid verification_document_id FK,UK
+        string status
+        int attempt_count
+        string failure_category
+        string failure_code
+        datetime next_attempt_at
+        datetime locked_until
+        datetime created_at
+        datetime updated_at
+        datetime completed_at
     }
     VERIFICATION_DECISIONS {
         uuid id PK
@@ -232,6 +279,13 @@ erDiagram
     USERS ||--o{ VERIFICATION_DECISIONS : reviews
     VERIFICATION_APPLICATIONS o|--o{ VERIFICATION_APPLICATIONS : supersedes
     VERIFICATION_APPLICATIONS ||--o{ VERIFICATION_DOCUMENTS : contains
+    BUSINESS_PROFILES o|--o{ VERIFICATION_APPLICATIONS : owns
+    VERIFICATION_CHECKLIST_VERSIONS ||--o{ VERIFICATION_CHECKLIST_ITEMS : defines
+    VERIFICATION_CHECKLIST_VERSIONS o|--o{ VERIFICATION_APPLICATIONS : pins
+    VERIFICATION_DOCUMENTS o|--o| VERIFICATION_DOCUMENTS : replaces
+    VERIFICATION_APPLICATIONS ||--o{ VERIFICATION_DOCUMENT_UPLOAD_OPERATIONS : reserves
+    VERIFICATION_DOCUMENTS o|--o{ VERIFICATION_DOCUMENT_UPLOAD_OPERATIONS : targets
+    VERIFICATION_DOCUMENT_UPLOAD_OPERATIONS o|--o| VERIFICATION_DOCUMENTS : publishes
     VERIFICATION_APPLICATIONS ||--o{ VERIFICATION_DECISIONS : records
     USERS ||--o{ VERIFICATION_DECISIONS : decides
 ```
@@ -561,14 +615,14 @@ erDiagram
 | Identity and profiles | `users`, `creator_profiles`, `business_profiles`, `creator_platform_profiles`, `creator_portfolio_items` | 5 |
 | Categories (V8–V9) | `categories`, `creator_profile_categories` | 2 |
 | Social integration (proposed V10) | `creator_platform_credentials`, `social_oauth_transactions` | 2 |
-| Verification | `verification_applications`, `verification_documents`, `verification_decisions` | 3 |
+| Verification | `verification_applications`, `verification_documents`, `verification_decisions`, `verification_checklist_versions`, `verification_checklist_items`, `verification_document_upload_operations` | 6 |
 | Campaigns and applications | `campaigns`, `applications` | 2 |
 | Collaborations and negotiations | `collaborations`, `offer_versions`, `offer_acceptances` | 3 |
 | Deliverables, revisions, disputes, reviews | `deliverables`, `deliverable_submissions`, `deliverable_files`, `revision_requests`, `disputes`, `reviews` | 6 |
 | Payments | `payment_obligations`, `payment_attempts`, `provider_webhook_events` | 3 |
 | Platform operations | `notifications`, `audit_events`, `outbox_events` | 3 |
-| **Total** | | **29** |
+| **Total** | | **32** |
 
 ## 12. Implementation note
 
-This ERD is a logical design aid and must remain consistent with `database-design.md` and applied Flyway migrations. V8 (`categories`) and V9 (`creator_profile_categories`) are migration-backed. The two social-integration tables and the marked V10 fields are proposed design, not yet applied. Before creating V10, reconcile exact names and SQL types against the final schema; finalize nullability, check constraints, indexes, delete behavior, token encryption/key management, OAuth transaction cleanup, and provider-specific refresh/revoke behavior. A visual Mermaid relationship is not a substitute for implementing and testing the corresponding database constraint or transactional invariant.
+The verification diagram summarizes relationships. See [V14](../../backend/src/main/resources/db/migration/V14__add_private_business_verification_document_storage.sql) for partial uniqueness, composite foreign keys and deferred replacement checks. Some social diagram labels predate V10.

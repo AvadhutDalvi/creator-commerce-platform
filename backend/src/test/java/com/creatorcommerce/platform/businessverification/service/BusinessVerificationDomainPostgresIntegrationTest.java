@@ -46,7 +46,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * PostgreSQL 17 domain integration tests verifying Hibernate ddl-auto=validate compatibility
- * against V1-V11 and BusinessVerification service/concurrency behavior in an isolated container.
+ * against V1-V12 and BusinessVerification service/concurrency behavior in an isolated container.
  */
 @SpringBootTest
 @Testcontainers(disabledWithoutDocker = true)
@@ -109,12 +109,16 @@ class BusinessVerificationDomainPostgresIntegrationTest {
 
         // Rotate active checklist to v2; existing draft remains pinned to v1
         retireChecklist(v1);
+        BusinessVerificationCurrentResponse between = runAs(owner.getId(), queryService::getCurrentApplication);
+        assertFalse(between.checklistAvailable());
+        assertEquals(v1, between.application().checklistVersion().id());
         createActiveChecklistVersion("Checklist V2", "TAX_CERT");
 
         BusinessVerificationCurrentResponse current = runAs(owner.getId(), () -> queryService.getCurrentApplication());
         assertFalse(current.verified());
         assertTrue(current.hasActiveApplication());
         assertFalse(current.canCreateDraft());
+        assertTrue(current.checklistAvailable());
         assertEquals(v1, current.application().checklistVersion().id());
     }
 
@@ -122,6 +126,9 @@ class BusinessVerificationDomainPostgresIntegrationTest {
     void failsSafelyWhenNoActiveChecklistExists() {
         User owner = createUser(UserRole.BUSINESS_OWNER, true);
         createBusinessProfile(owner, "No Checklist Co");
+        BusinessVerificationCurrentResponse result = runAs(owner.getId(), queryService::getCurrentApplication);
+        assertTrue(result.canCreateDraft());
+        assertFalse(result.checklistAvailable());
 
         assertThrows(
                 ActiveChecklistNotConfiguredException.class,
@@ -207,9 +214,14 @@ class BusinessVerificationDomainPostgresIntegrationTest {
                         + "VALUES (?, ?, 'REJECTED', 'Document unreadable')",
                 priorRejectedId, admin.getId());
 
+        var before = applicationHistoryRows(priorRejectedId);
+        BusinessVerificationCurrentResponse prior = runAs(owner.getId(), queryService::getCurrentApplication);
+        assertNull(prior.application().checklistVersion());
+        assertTrue(prior.checklistAvailable());
         BusinessVerificationApplicationResponse resubmission =
                 runAs(owner.getId(), () -> draftService.createDraft());
 
+        assertEquals(before, applicationHistoryRows(priorRejectedId));
         assertEquals(priorRejectedId, resubmission.previousApplicationId());
         assertEquals(activeChecklistId, resubmission.checklistVersion().id());
 
@@ -226,12 +238,90 @@ class BusinessVerificationDomainPostgresIntegrationTest {
         assertEquals("Document unreadable", history.get(1).decisions().getFirst().remarks());
     }
 
+    private List<?> applicationHistoryRows(UUID id) {
+        return List.of(jdbc.queryForMap("SELECT * FROM verification_applications WHERE id = ?", id),
+                jdbc.queryForList("SELECT * FROM verification_documents WHERE verification_application_id = ? ORDER BY id", id),
+                jdbc.queryForList("SELECT * FROM verification_decisions WHERE verification_application_id = ? ORDER BY id", id));
+    }
+
+    @Test
+    void correctionRemainsCurrentEvenWithNewerHistoryAndBlocksAnotherApplication() {
+        User owner = createUser(UserRole.BUSINESS_OWNER, true);
+        BusinessProfile profile = createBusinessProfile(owner, "Correction");
+        UUID id = insertHistoricalApplication(owner.getId(), profile.getId(), null, "NEEDS_CHANGES",
+                Instant.now().minusSeconds(300), Instant.now().minusSeconds(200));
+        insertHistoricalApplication(owner.getId(), profile.getId(), null, "REJECTED",
+                Instant.now().minusSeconds(100), Instant.now());
+        jdbc.update("""
+                INSERT INTO verification_documents
+                    (verification_application_id, document_type, file_name, object_key, content_type, size_bytes)
+                VALUES (?, 'TEST', 'fixture.pdf', 'fixture', 'application/pdf', 100)
+                """, id);
+        jdbc.update("""
+                INSERT INTO verification_decisions (verification_application_id, reviewed_by_user_id, decision)
+                VALUES (?, ?, 'NEEDS_CHANGES')
+                """, id, createUser(UserRole.ADMIN, true).getId());
+        var before = applicationHistoryRows(id);
+        assertThrows(ResourceConflictException.class, () -> runAs(owner.getId(), draftService::createDraft));
+        createActiveChecklistVersion("Checklist", "TEST");
+        assertThrows(ResourceConflictException.class, () -> runAs(owner.getId(), draftService::createDraft));
+        BusinessVerificationCurrentResponse result = runAs(owner.getId(), queryService::getCurrentApplication);
+        assertTrue(result.hasActiveApplication());
+        assertFalse(result.canCreateDraft());
+        assertEquals(id, result.application().id());
+        assertEquals(VerificationApplicationStatus.NEEDS_CHANGES, result.currentStatus());
+        assertEquals(1, result.application().documentCount());
+        assertEquals(1, result.application().decisions().size());
+        var history = runAs(owner.getId(), historyService::getApplicationHistory);
+        assertEquals(2, history.size());
+        assertEquals(result.application(), history.getLast());
+        assertEquals(before, applicationHistoryRows(id));
+    }
+
+    @Test
+    void tiedRejectionsUseSamePostgresUuidOrderingForCurrentHistoryAndNewPredecessor() {
+        User owner = createUser(UserRole.BUSINESS_OWNER, true);
+        BusinessProfile profile = createBusinessProfile(owner, "Tied");
+        createActiveChecklistVersion("Checklist", "TEST");
+        Instant time = Instant.now().minusSeconds(3600);
+        UUID a = insertHistoricalApplication(owner.getId(), profile.getId(), null, "REJECTED", time, time);
+        UUID b = insertHistoricalApplication(owner.getId(), profile.getId(), null, "REJECTED", time, time);
+        // PostgreSQL compares UUID bytes unsigned, unlike Java UUID.compareTo.
+        UUID expected = a.toString().compareTo(b.toString()) > 0 ? a : b;
+        assertEquals(expected, runAs(owner.getId(), queryService::getCurrentApplication).application().id());
+        assertEquals(expected, runAs(owner.getId(), historyService::getApplicationHistory).getFirst().id());
+        assertEquals(expected, runAs(owner.getId(), draftService::createDraft).previousApplicationId());
+    }
+
     @Test
     void concurrentDraftCreationAllowsExactlyOneSuccess() throws Exception {
         createActiveChecklistVersion("Concurrency Checklist", "REG_CERT");
         User owner = createUser(UserRole.BUSINESS_OWNER, true);
         createBusinessProfile(owner, "Concurrent Co");
+        raceDraftCreation(owner);
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM verification_applications WHERE user_id = ?",
+                Integer.class, owner.getId()));
+    }
 
+    @Test
+    void concurrentReapplicationCreatesExactlyOneLinkedDraft() throws Exception {
+        createActiveChecklistVersion("Checklist", "TEST");
+        User owner = createUser(UserRole.BUSINESS_OWNER, true);
+        BusinessProfile profile = createBusinessProfile(owner, "Reapply");
+        UUID rejected = insertHistoricalApplication(owner.getId(), profile.getId(), null, "REJECTED",
+                Instant.now().minusSeconds(600), Instant.now().minusSeconds(300));
+        var before = applicationHistoryRows(rejected);
+        UUID winner = raceDraftCreation(owner);
+        var history = runAs(owner.getId(), historyService::getApplicationHistory);
+        assertEquals(2, history.size());
+        assertEquals(winner, history.getFirst().id());
+        assertEquals(VerificationApplicationStatus.DRAFT, history.getFirst().status());
+        assertEquals(rejected, history.getFirst().previousApplicationId());
+        assertEquals(rejected, history.getLast().id());
+        assertEquals(before, applicationHistoryRows(rejected));
+    }
+
+    private UUID raceDraftCreation(User owner) throws Exception {
         CountDownLatch ready = new CountDownLatch(2);
         CountDownLatch start = new CountDownLatch(1);
         ExecutorService workers = Executors.newFixedThreadPool(2);
@@ -262,10 +352,7 @@ class BusinessVerificationDomainPostgresIntegrationTest {
             AttemptOutcome failed = outcome1.success() ? outcome2 : outcome1;
             assertInstanceOf(ResourceConflictException.class, failed.failure());
 
-            assertEquals(1, jdbc.queryForObject(
-                    "SELECT COUNT(*) FROM verification_applications WHERE user_id = ?",
-                    Integer.class,
-                    owner.getId()));
+            return outcome1.success() ? outcome1.applicationId() : outcome2.applicationId();
         } finally {
             workers.shutdownNow();
             workers.awaitTermination(5, TimeUnit.SECONDS);

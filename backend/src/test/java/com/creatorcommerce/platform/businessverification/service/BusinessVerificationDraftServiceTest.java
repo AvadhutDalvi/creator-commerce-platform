@@ -22,6 +22,8 @@ import org.hibernate.exception.ConstraintViolationException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -32,15 +34,19 @@ import java.sql.SQLException;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyCollection;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 class BusinessVerificationDraftServiceTest {
+
+    private static final Set<VerificationApplicationStatus> EXPECTED_OPEN = Set.of(
+            VerificationApplicationStatus.DRAFT,
+            VerificationApplicationStatus.PENDING,
+            VerificationApplicationStatus.NEEDS_CHANGES);
 
     private UserRepository userRepository;
     private BusinessProfileRepository businessProfileRepository;
@@ -114,7 +120,7 @@ class BusinessVerificationDraftServiceTest {
         when(userRepository.findById(userId)).thenReturn(Optional.of(owner));
         when(businessProfileRepository.findByUserIdForUpdate(userId)).thenReturn(Optional.of(profile));
         when(verificationApplicationRepository.findByBusinessProfileIdAndAccountTypeAndStatusIn(
-                eq(profileId), eq(VerificationAccountType.BUSINESS), anyCollection()))
+                profileId, VerificationAccountType.BUSINESS, EXPECTED_OPEN))
                 .thenReturn(Optional.empty());
         when(verificationApplicationRepository.existsByBusinessProfileIdAndAccountTypeAndStatus(
                 profileId, VerificationAccountType.BUSINESS, VerificationApplicationStatus.APPROVED))
@@ -123,7 +129,7 @@ class BusinessVerificationDraftServiceTest {
                 .thenReturn(Optional.of(activeChecklist));
         when(checklistItemRepository.findAllByChecklistVersionIdOrderByDisplayOrderAsc(activeChecklist.getId()))
                 .thenReturn(List.of(requiredItem));
-        when(verificationApplicationRepository.findFirstByBusinessProfileIdAndAccountTypeOrderByCreatedAtDesc(
+        when(verificationApplicationRepository.findFirstByBusinessProfileIdAndAccountTypeOrderByCreatedAtDescIdDesc(
                 profileId, VerificationAccountType.BUSINESS))
                 .thenReturn(Optional.empty());
         when(verificationApplicationRepository.saveAndFlush(any(VerificationApplication.class)))
@@ -149,18 +155,18 @@ class BusinessVerificationDraftServiceTest {
     }
 
     @Test
-    void linksLatestRejectedOrNeedsChangesApplicationOnResubmission() {
+    void linksLatestRejectedApplicationOnReapplication() {
         VerificationApplication rejectedApp = VerificationApplication.createBusinessDraft(
                 owner, profile, activeChecklist, null);
         UUID rejectedId = UUID.randomUUID();
         ReflectionTestUtils.setField(rejectedApp, "id", rejectedId);
-        ReflectionTestUtils.setField(rejectedApp, "status", VerificationApplicationStatus.NEEDS_CHANGES);
+        ReflectionTestUtils.setField(rejectedApp, "status", VerificationApplicationStatus.REJECTED);
         ReflectionTestUtils.setField(rejectedApp, "submittedAt", OffsetDateTime.now().minusDays(1));
 
         when(userRepository.findById(userId)).thenReturn(Optional.of(owner));
         when(businessProfileRepository.findByUserIdForUpdate(userId)).thenReturn(Optional.of(profile));
         when(verificationApplicationRepository.findByBusinessProfileIdAndAccountTypeAndStatusIn(
-                eq(profileId), eq(VerificationAccountType.BUSINESS), anyCollection()))
+                profileId, VerificationAccountType.BUSINESS, EXPECTED_OPEN))
                 .thenReturn(Optional.empty());
         when(verificationApplicationRepository.existsByBusinessProfileIdAndAccountTypeAndStatus(
                 profileId, VerificationAccountType.BUSINESS, VerificationApplicationStatus.APPROVED))
@@ -169,7 +175,7 @@ class BusinessVerificationDraftServiceTest {
                 .thenReturn(Optional.of(activeChecklist));
         when(checklistItemRepository.findAllByChecklistVersionIdOrderByDisplayOrderAsc(activeChecklist.getId()))
                 .thenReturn(List.of(requiredItem));
-        when(verificationApplicationRepository.findFirstByBusinessProfileIdAndAccountTypeOrderByCreatedAtDesc(
+        when(verificationApplicationRepository.findFirstByBusinessProfileIdAndAccountTypeOrderByCreatedAtDescIdDesc(
                 profileId, VerificationAccountType.BUSINESS))
                 .thenReturn(Optional.of(rejectedApp));
         when(verificationApplicationRepository.saveAndFlush(any(VerificationApplication.class)))
@@ -185,12 +191,59 @@ class BusinessVerificationDraftServiceTest {
         assertEquals(VerificationApplicationStatus.DRAFT, response.status());
     }
 
+    @ParameterizedTest
+    @EnumSource(value = VerificationApplicationStatus.class,
+            names = {"DRAFT", "PENDING", "NEEDS_CHANGES"})
+    void openApplicationBlocksCreationBeforeChecklistLookup(VerificationApplicationStatus status) {
+        when(userRepository.findById(userId)).thenReturn(Optional.of(owner));
+        when(businessProfileRepository.findByUserIdForUpdate(userId)).thenReturn(Optional.of(profile));
+        VerificationApplication existing = VerificationApplication.createBusinessDraft(owner, profile, activeChecklist, null);
+        ReflectionTestUtils.setField(existing, "status", status);
+        when(verificationApplicationRepository.findByBusinessProfileIdAndAccountTypeAndStatusIn(
+                profileId, VerificationAccountType.BUSINESS, EXPECTED_OPEN))
+                .thenReturn(Optional.of(existing));
+
+        assertThrows(ResourceConflictException.class, draftService::createDraft);
+        verifyNoInteractions(checklistVersionRepository, checklistItemRepository);
+        verify(verificationApplicationRepository, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void rejectsEmptyActiveChecklist() {
+        when(userRepository.findById(userId)).thenReturn(Optional.of(owner));
+        when(businessProfileRepository.findByUserIdForUpdate(userId)).thenReturn(Optional.of(profile));
+        when(checklistVersionRepository.findByStatus(ChecklistVersionStatus.ACTIVE))
+                .thenReturn(Optional.of(activeChecklist));
+        when(checklistItemRepository.findAllByChecklistVersionIdOrderByDisplayOrderAsc(activeChecklist.getId()))
+                .thenReturn(List.of());
+
+        assertThrows(ActiveChecklistNotConfiguredException.class, draftService::createDraft);
+        verify(verificationApplicationRepository, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void rejectsCorrectionPendingPredecessorEvenIfOpenLookupMissesIt() {
+        when(userRepository.findById(userId)).thenReturn(Optional.of(owner));
+        when(businessProfileRepository.findByUserIdForUpdate(userId)).thenReturn(Optional.of(profile));
+        when(checklistVersionRepository.findByStatus(ChecklistVersionStatus.ACTIVE))
+                .thenReturn(Optional.of(activeChecklist));
+        when(checklistItemRepository.findAllByChecklistVersionIdOrderByDisplayOrderAsc(activeChecklist.getId()))
+                .thenReturn(List.of(requiredItem));
+        VerificationApplication existing = VerificationApplication.createBusinessDraft(owner, profile, activeChecklist, null);
+        ReflectionTestUtils.setField(existing, "status", VerificationApplicationStatus.NEEDS_CHANGES);
+        when(verificationApplicationRepository.findFirstByBusinessProfileIdAndAccountTypeOrderByCreatedAtDescIdDesc(
+                profileId, VerificationAccountType.BUSINESS)).thenReturn(Optional.of(existing));
+
+        assertThrows(ResourceConflictException.class, draftService::createDraft);
+        verify(verificationApplicationRepository, never()).saveAndFlush(any());
+    }
+
     @Test
     void failsWhenNoActiveChecklistExists() {
         when(userRepository.findById(userId)).thenReturn(Optional.of(owner));
         when(businessProfileRepository.findByUserIdForUpdate(userId)).thenReturn(Optional.of(profile));
         when(verificationApplicationRepository.findByBusinessProfileIdAndAccountTypeAndStatusIn(
-                eq(profileId), eq(VerificationAccountType.BUSINESS), anyCollection()))
+                profileId, VerificationAccountType.BUSINESS, EXPECTED_OPEN))
                 .thenReturn(Optional.empty());
         when(verificationApplicationRepository.existsByBusinessProfileIdAndAccountTypeAndStatus(
                 profileId, VerificationAccountType.BUSINESS, VerificationApplicationStatus.APPROVED))
@@ -230,13 +283,13 @@ class BusinessVerificationDraftServiceTest {
         when(userRepository.findById(userId)).thenReturn(Optional.of(owner));
         when(businessProfileRepository.findByUserIdForUpdate(userId)).thenReturn(Optional.of(profile));
         when(verificationApplicationRepository.findByBusinessProfileIdAndAccountTypeAndStatusIn(
-                eq(profileId), eq(VerificationAccountType.BUSINESS), anyCollection()))
+                profileId, VerificationAccountType.BUSINESS, EXPECTED_OPEN))
                 .thenReturn(Optional.of(existing));
 
         assertThrows(ResourceConflictException.class, () -> draftService.createDraft());
 
         when(verificationApplicationRepository.findByBusinessProfileIdAndAccountTypeAndStatusIn(
-                eq(profileId), eq(VerificationAccountType.BUSINESS), anyCollection()))
+                profileId, VerificationAccountType.BUSINESS, EXPECTED_OPEN))
                 .thenReturn(Optional.empty());
         when(verificationApplicationRepository.existsByBusinessProfileIdAndAccountTypeAndStatus(
                 profileId, VerificationAccountType.BUSINESS, VerificationApplicationStatus.APPROVED))
@@ -250,7 +303,7 @@ class BusinessVerificationDraftServiceTest {
         when(userRepository.findById(userId)).thenReturn(Optional.of(owner));
         when(businessProfileRepository.findByUserIdForUpdate(userId)).thenReturn(Optional.of(profile));
         when(verificationApplicationRepository.findByBusinessProfileIdAndAccountTypeAndStatusIn(
-                eq(profileId), eq(VerificationAccountType.BUSINESS), anyCollection()))
+                profileId, VerificationAccountType.BUSINESS, EXPECTED_OPEN))
                 .thenReturn(Optional.empty());
         when(verificationApplicationRepository.existsByBusinessProfileIdAndAccountTypeAndStatus(
                 profileId, VerificationAccountType.BUSINESS, VerificationApplicationStatus.APPROVED))
@@ -259,7 +312,7 @@ class BusinessVerificationDraftServiceTest {
                 .thenReturn(Optional.of(activeChecklist));
         when(checklistItemRepository.findAllByChecklistVersionIdOrderByDisplayOrderAsc(activeChecklist.getId()))
                 .thenReturn(List.of(requiredItem));
-        when(verificationApplicationRepository.findFirstByBusinessProfileIdAndAccountTypeOrderByCreatedAtDesc(
+        when(verificationApplicationRepository.findFirstByBusinessProfileIdAndAccountTypeOrderByCreatedAtDescIdDesc(
                 profileId, VerificationAccountType.BUSINESS))
                 .thenReturn(Optional.empty());
 
@@ -272,9 +325,16 @@ class BusinessVerificationDraftServiceTest {
 
         ConstraintViolationException unrelatedConstraint = new ConstraintViolationException(
                 "fk error", new SQLException("fk", "23503"), "fk_va_checklist_version");
-        when(verificationApplicationRepository.saveAndFlush(any(VerificationApplication.class)))
-                .thenThrow(new DataIntegrityViolationException("unrelated", unrelatedConstraint));
+        DataIntegrityViolationException unrelated = new DataIntegrityViolationException("unrelated", unrelatedConstraint);
+        DataIntegrityViolationException similar = new DataIntegrityViolationException("unique",
+                new SQLException("duplicate key violates unique constraint \"uq_va_business_active_profile_extra\"", "23505"));
+        doThrow(new DataIntegrityViolationException("unique", new SQLException(
+                "duplicate key violates unique constraint \"uq_verification_applications_pending_user\"", "23505")))
+                .doThrow(unrelated).doThrow(similar)
+                .when(verificationApplicationRepository).saveAndFlush(any(VerificationApplication.class));
 
-        assertThrows(DataIntegrityViolationException.class, () -> draftService.createDraft());
+        assertThrows(ResourceConflictException.class, draftService::createDraft);
+        assertSame(unrelated, assertThrows(DataIntegrityViolationException.class, draftService::createDraft));
+        assertSame(similar, assertThrows(DataIntegrityViolationException.class, draftService::createDraft));
     }
 }

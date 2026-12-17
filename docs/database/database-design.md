@@ -63,18 +63,18 @@ This is a design specification. It is not a Flyway migration or a JPA implementa
 
 ## 4. MVP module and table inventory
 
-The consolidated design contains **25 core tables**, including the reviews table required by the agreed double-blind review workflow.
+The original core inventory is extended below for verification through V14. See the [ERD](erd.md) for the full 32-table inventory, including categories and social integrations.
 
 | Module | Tables | Count |
 |---|---|---:|
 | 1. Identity and Profiles | `users`, `creator_profiles`, `business_profiles`, `creator_platform_profiles`, `creator_portfolio_items` | 5 |
-| 2. Verification | `verification_applications`, `verification_documents`, `verification_decisions` | 3 |
+| 2. Verification | `verification_applications`, `verification_documents`, `verification_decisions`, `verification_checklist_versions`, `verification_checklist_items`, `verification_document_upload_operations` | 6 |
 | 3. Campaigns and Applications | `campaigns`, `applications` | 2 |
 | 4. Collaborations and Negotiations | `collaborations`, `offer_versions`, `offer_acceptances` | 3 |
 | 5. Deliverables, Revisions, Disputes, and Reviews | `deliverables`, `deliverable_submissions`, `deliverable_files`, `revision_requests`, `disputes`, `reviews` | 6 |
 | 6. Payments | `payment_obligations`, `payment_attempts`, `provider_webhook_events` | 3 |
 | 7. Platform Operations | `notifications`, `audit_events`, `outbox_events` | 3 |
-| **Total** | | **25** |
+| **Core subtotal including verification additions** | | **28** |
 
 ### Deliberately deferred tables and capabilities
 
@@ -205,17 +205,19 @@ Stores a creator's previous work and portfolio references.
 
 ### 6.1 `verification_applications`
 
-Stores each verification submission. Re-submissions create new application rows so prior attempts and decisions remain available.
+Stores each verification application. For businesses, requested changes keep the existing application open. Reapplication after rejection creates a linked draft and preserves the rejected application, documents and decisions.
 
 | Column | PostgreSQL type | Rules / purpose |
 |---|---|---|
 | `id` | UUID | Primary key |
 | `user_id` | UUID | NOT NULL; FK to `users.id` |
 | `account_type` | VARCHAR(20) | NOT NULL; `CREATOR` or `BUSINESS` |
-| `previous_application_id` | UUID | Nullable self-FK to `verification_applications.id` |
-| `status` | VARCHAR(30) | NOT NULL; `PENDING`, `APPROVED`, `REJECTED`, `NEEDS_CHANGES` |
-| `submitted_at` | TIMESTAMPTZ | NOT NULL |
-| `reviewed_at` | TIMESTAMPTZ | Nullable; latest decision time |
+| `business_profile_id` | UUID | Required for businesses and null for creators. The composite FK checks profile ownership with `user_id`. |
+| `checklist_version_id` | UUID | Nullable FK to the pinned version. Legacy rows may have no checklist. |
+| `previous_application_id` | UUID | Nullable self-reference constrained to the same user and account type. Self-links are prohibited. |
+| `status` | VARCHAR(30) | Required. `DRAFT` (business only), `PENDING`, `APPROVED`, `REJECTED`, `NEEDS_CHANGES` |
+| `submitted_at` | TIMESTAMPTZ | Null for drafts and required for every other status |
+| `reviewed_at` | TIMESTAMPTZ | Null for drafts and nullable for other statuses |
 | `created_at` | TIMESTAMPTZ | NOT NULL |
 | `updated_at` | TIMESTAMPTZ | NOT NULL |
 
@@ -225,8 +227,11 @@ Stores each verification submission. Re-submissions create new application rows 
 - CHECK `status` is one of the listed states.
 - Partial unique index on `user_id` where `status = 'PENDING'`: at most one pending application per user.
 - Index on `(user_id, created_at DESC)`.
-- `previous_application_id` links a re-submission to the preceding application.
-- A user may submit a new application after `REJECTED` or `NEEDS_CHANGES`. A user with an `APPROVED` application cannot submit another through the normal MVP workflow.
+- V11 limited each business profile to one `DRAFT` or `PENDING` row. [V12](../../backend/src/main/resources/db/migration/V12__align_business_verification_open_application_lifecycle.sql) replaces `uq_va_business_active_profile` under the same name to include `NEEDS_CHANGES`. It leaves the V2 pending index unchanged.
+- V12 locks application writes during the preflight and index replacement. Conflicting profiles abort the transaction before replacement. Diagnostics count all affected profiles and list up to ten profiles with up to ten applications each. Review the full conflict set and obtain explicit decisions before manual resolution and retry. The migration never reconciles rows.
+- [V13](../../backend/src/main/resources/db/migration/V13__provision_fixed_business_verification_requirements.sql) locks the checklist tables and provisions version 1 in an empty catalog. It inserts the three [fixed requirements](../development-status.md#fixed-business-verification-requirements) in order during DRAFT, then activates the version under V11 rules. The API derives classification from `is_required`. V13 adds no schema objects and changes no application pins.
+- V13 accepts a pre-existing catalog only if its sole version is ACTIVE version 1 with matching title, description and exactly the same three item definitions, including labels, descriptions, order and flags. Any other configuration, including additional retired history, stops migration for manual review. Preserve history and obtain a migration decision before retrying incompatible configurations.
+- Business draft creation links only to the latest rejected predecessor. The service and factory enforce predecessor status. Any prior approval prevents a new normal draft. Latest and history queries order by `created_at DESC, id DESC` for stable timestamp ties.
 - Only creator and business-owner accounts may apply; `account_type` must match the user's role/profile.
 
 ### 6.2 `verification_documents`
@@ -250,6 +255,42 @@ Stores metadata and private-storage references for evidence files.
 - Index on `verification_application_id`.
 - Uploaded verification documents must be private and accessible only to authorized users and administrators.
 - Do not store document bytes or sensitive document contents in this table.
+
+#### V14 managed documents
+
+[Milestone 5 B2](../../backend/src/main/resources/db/migration/V14__add_private_business_verification_document_storage.sql) adds persistence only. The existing V2 foreign key keeps evidence with its application. [B3](../architecture/private-business-pdfs.md) adds PDF validation and a storage adapter. B4 coordinates upload, replacement and recovery using the same schema. [B5](../architecture/private-business-pdfs.md#owner-document-api) restricts owner downloads to active documents. No bytes, provider URLs, credentials or access authorizations belong in either table.
+
+| Field | Managed row semantics |
+| --- | --- |
+| `document_status` | ACTIVE or REPLACED. V2 evidence defaults to LEGACY. |
+| `file_name` | Sanitized display name supplied by the B3 validator. Never a storage path. |
+| `storage_provider`, `resource_type`, `delivery_type` | CLOUDINARY, image, authenticated |
+| `object_key`, `provider_asset_id` | Server-generated public ID and immutable asset ID, each unique per provider |
+| `content_type`, `size_bytes`, `content_sha256` | application/pdf, 1–5,242,880 bytes, 64 lowercase hexadecimal characters |
+| `replaces_document_id`, `replaced_at` | Successor points to its immediate predecessor. The predecessor records the replacement time. |
+| `asset_deleted_at` | Optional provider removal confirmation for replaced evidence. No retention period or physical deletion is implemented. |
+
+V14 preserves pre-existing rows, keys, and duplicate types without inferring provider ownership. LEGACY rows remain counted for compatibility and are excluded from managed active lookups. A business draft cannot accept a new legacy row. Legacy evidence matching a requested type blocks a managed reservation or insert until explicitly resolved.
+
+Reservations, managed inserts and replacement of current evidence lock the application and require a BUSINESS DRAFT with that code on its pinned checklist. The three allowed codes remain BUSINESS_CERTIFICATE and GST_CERTIFICATE (mandatory) and UDYAM_CERTIFICATE (optional). No completeness check runs. Retirement of a pinned version does not change the applicable items.
+
+**Atomic replacement.** Flush the ACTIVE → REPLACED update first, then insert a new ACTIVE row and complete its operation in the same transaction. A partial unique index permits one ACTIVE row per application and type. The composite predecessor foreign key enforces the same application and type. A unique successor index prevents branching and a deferred constraint trigger rejects a commit without a successor. Rollback restores the previous ACTIVE row. Managed evidence cannot be deleted or rewritten. Current and history counts exclude REPLACED rows.
+
+#### Upload operations
+
+`verification_document_upload_operations` records the reservation before external I/O. Its application-scoped UUID idempotency key is unique across types and outcomes. Future callers must compare the stored request fingerprint on replay and reject conflicting reuse. One unresolved reservation per application and type is allowed, including pending cleanup. The reservation captures the current replacement target, file metadata, SHA-256 and a unique provider object key. A result document can belong to only one operation.
+
+| From | Permitted next state | Meaning |
+| --- | --- | --- |
+| New | RESERVED | Capture intent and stable identifiers |
+| RESERVED | UPLOADING or FAILED | Record the attempt or a definitive failure |
+| UPLOADING | COMPLETED, RECONCILIATION_REQUIRED, FAILED or CLEANUP_PENDING | Publish matching evidence, resolve uncertainty, record confirmed failure or track an orphan |
+| RECONCILIATION_REQUIRED | COMPLETED, FAILED or CLEANUP_PENDING | Reconcile the provider object and the database outcome |
+| CLEANUP_PENDING | CLEANED_UP | Confirm orphan removal |
+
+Pending states support same-state updates for attempts, leases and scheduling. COMPLETED, FAILED and CLEANED_UP are terminal and carry a completion timestamp. The result foreign key is required only for COMPLETED. A trigger checks the published metadata against the reservation. Failures use category and code tokens instead of raw provider messages.
+
+**[B4 recovery](../architecture/private-business-pdfs.md#upload-and-recovery).** Commit the reservation and attempt before the provider call. Keep network I/O outside database transactions. If the outcome is uncertain, use the indexed retry time and lease expiry to find pending work, including stale UPLOADING rows. Check the reserved object key and checksum, then recheck authorization, application state and the expected predecessor before publication. Reconcile a possible committed result before cleanup. Only confirmed unreferenced assets qualify for removal. The schema permits reconciliation after a draft closes. It does not schedule or execute these steps.
 
 ### 6.3 `verification_decisions`
 
@@ -850,7 +891,7 @@ These rules must be protected by a combination of database constraints, transact
 2. One creator profile per creator account.
 3. One business profile per business-owner account.
 4. One pending verification application per user.
-5. Rejected or `NEEDS_CHANGES` applications can be followed by a new application; history is preserved.
+5. A business corrects and resubmits the same application after `NEEDS_CHANGES`. Only `REJECTED` allows a linked new application. Correction and resubmission operations remain future work.
 6. Only administrators can record verification decisions.
 
 ### Campaigns and applications

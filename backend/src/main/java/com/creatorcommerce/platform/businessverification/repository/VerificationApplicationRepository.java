@@ -21,15 +21,22 @@ public interface VerificationApplicationRepository extends JpaRepository<Verific
     );
 
     @EntityGraph(attributePaths = "checklistVersion")
-    Optional<VerificationApplication> findFirstByBusinessProfileIdAndAccountTypeOrderByCreatedAtDesc(
+    Optional<VerificationApplication> findFirstByBusinessProfileIdAndAccountTypeOrderByCreatedAtDescIdDesc(
             UUID businessProfileId,
             VerificationAccountType accountType
     );
 
     @EntityGraph(attributePaths = "checklistVersion")
-    List<VerificationApplication> findAllByBusinessProfileIdAndAccountTypeOrderByCreatedAtDesc(
+    List<VerificationApplication> findAllByBusinessProfileIdAndAccountTypeOrderByCreatedAtDescIdDesc(
             UUID businessProfileId,
             VerificationAccountType accountType
+    );
+
+    @EntityGraph(attributePaths = "checklistVersion")
+    Optional<VerificationApplication> findFirstByBusinessProfileIdAndAccountTypeAndStatusOrderByCreatedAtDescIdDesc(
+            UUID businessProfileId,
+            VerificationAccountType accountType,
+            VerificationApplicationStatus status
     );
 
     boolean existsByBusinessProfileIdAndAccountTypeAndStatus(

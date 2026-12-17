@@ -5,6 +5,7 @@ import com.creatorcommerce.platform.businessverification.dto.BusinessVerificatio
 import com.creatorcommerce.platform.businessverification.entity.ChecklistItem;
 import com.creatorcommerce.platform.businessverification.entity.VerificationApplication;
 import com.creatorcommerce.platform.businessverification.entity.VerificationDecision;
+import com.creatorcommerce.platform.businessverification.enums.ChecklistVersionStatus;
 import com.creatorcommerce.platform.businessverification.enums.VerificationAccountType;
 import com.creatorcommerce.platform.businessverification.enums.VerificationApplicationStatus;
 import com.creatorcommerce.platform.businessverification.repository.ChecklistItemRepository;
@@ -16,16 +17,10 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
 
 @Service
 public class BusinessVerificationQueryService {
-
-    private static final Set<VerificationApplicationStatus> ACTIVE_STATUSES = Set.of(
-            VerificationApplicationStatus.DRAFT,
-            VerificationApplicationStatus.PENDING
-    );
 
     private final BusinessVerificationActorResolver actorResolver;
     private final VerificationApplicationRepository verificationApplicationRepository;
@@ -66,18 +61,20 @@ public class BusinessVerificationQueryService {
                 verificationApplicationRepository.findByBusinessProfileIdAndAccountTypeAndStatusIn(
                         businessProfileId,
                         VerificationAccountType.BUSINESS,
-                        ACTIVE_STATUSES
+                        VerificationApplicationStatus.businessOpenStatuses()
                 );
 
         boolean hasActiveApplication = activeApplication.isPresent();
         Optional<VerificationApplication> currentOptional = activeApplication.isPresent()
                 ? activeApplication
-                : verificationApplicationRepository.findFirstByBusinessProfileIdAndAccountTypeOrderByCreatedAtDesc(
+                : verificationApplicationRepository.findFirstByBusinessProfileIdAndAccountTypeOrderByCreatedAtDescIdDesc(
                         businessProfileId,
                         VerificationAccountType.BUSINESS
                 );
 
         boolean canCreateDraft = !verified && !hasActiveApplication;
+        boolean checklistAvailable = checklistItemRepository.existsByChecklistVersion_Status(
+                ChecklistVersionStatus.ACTIVE);
 
         if (currentOptional.isEmpty()) {
             return new BusinessVerificationCurrentResponse(
@@ -85,7 +82,8 @@ public class BusinessVerificationQueryService {
                     false,
                     canCreateDraft,
                     null,
-                    null
+                    null,
+                    checklistAvailable
             );
         }
 
@@ -111,7 +109,8 @@ public class BusinessVerificationQueryService {
                 hasActiveApplication,
                 canCreateDraft,
                 current.getStatus(),
-                applicationResponse
+                applicationResponse,
+                checklistAvailable
         );
     }
 }

@@ -2,9 +2,11 @@ package com.creatorcommerce.platform.businessverification.controller;
 
 import com.creatorcommerce.platform.businessverification.dto.BusinessVerificationApplicationResponse;
 import com.creatorcommerce.platform.businessverification.dto.BusinessVerificationCurrentResponse;
+import com.creatorcommerce.platform.businessverification.dto.BusinessVerificationRequirementsResponse;
 import com.creatorcommerce.platform.businessverification.service.BusinessVerificationDraftService;
 import com.creatorcommerce.platform.businessverification.service.BusinessVerificationHistoryService;
 import com.creatorcommerce.platform.businessverification.service.BusinessVerificationQueryService;
+import com.creatorcommerce.platform.businessverification.service.BusinessVerificationRequirementsService;
 import com.creatorcommerce.platform.common.response.ApiResponse;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -23,15 +25,25 @@ public class BusinessVerificationController {
     private final BusinessVerificationDraftService draftService;
     private final BusinessVerificationQueryService queryService;
     private final BusinessVerificationHistoryService historyService;
+    private final BusinessVerificationRequirementsService requirementsService;
 
     public BusinessVerificationController(
             BusinessVerificationDraftService draftService,
             BusinessVerificationQueryService queryService,
-            BusinessVerificationHistoryService historyService
+            BusinessVerificationHistoryService historyService,
+            BusinessVerificationRequirementsService requirementsService
     ) {
         this.draftService = draftService;
         this.queryService = queryService;
         this.historyService = historyService;
+        this.requirementsService = requirementsService;
+    }
+
+    @GetMapping("/requirements")
+    @PreAuthorize("hasRole('BUSINESS_OWNER')")
+    public ResponseEntity<ApiResponse<BusinessVerificationRequirementsResponse>> getRequirements() {
+        return ResponseEntity.ok(ApiResponse.success("Business verification requirements fetched successfully",
+                requirementsService.getRequirements()));
     }
 
     @PostMapping("/applications")

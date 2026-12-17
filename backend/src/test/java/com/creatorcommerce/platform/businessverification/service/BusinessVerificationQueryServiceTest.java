@@ -19,6 +19,8 @@ import com.creatorcommerce.platform.identity.repository.UserRepository;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -27,14 +29,18 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.anyCollection;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 class BusinessVerificationQueryServiceTest {
+
+    private static final Set<VerificationApplicationStatus> EXPECTED_OPEN = Set.of(
+            VerificationApplicationStatus.DRAFT,
+            VerificationApplicationStatus.PENDING,
+            VerificationApplicationStatus.NEEDS_CHANGES);
 
     private UserRepository userRepository;
     private BusinessProfileRepository businessProfileRepository;
@@ -92,9 +98,9 @@ class BusinessVerificationQueryServiceTest {
                 profileId, VerificationAccountType.BUSINESS, VerificationApplicationStatus.APPROVED))
                 .thenReturn(false);
         when(verificationApplicationRepository.findByBusinessProfileIdAndAccountTypeAndStatusIn(
-                eq(profileId), eq(VerificationAccountType.BUSINESS), anyCollection()))
+                profileId, VerificationAccountType.BUSINESS, EXPECTED_OPEN))
                 .thenReturn(Optional.empty());
-        when(verificationApplicationRepository.findFirstByBusinessProfileIdAndAccountTypeOrderByCreatedAtDesc(
+        when(verificationApplicationRepository.findFirstByBusinessProfileIdAndAccountTypeOrderByCreatedAtDescIdDesc(
                 profileId, VerificationAccountType.BUSINESS))
                 .thenReturn(Optional.empty());
 
@@ -125,7 +131,7 @@ class BusinessVerificationQueryServiceTest {
                 profileId, VerificationAccountType.BUSINESS, VerificationApplicationStatus.APPROVED))
                 .thenReturn(false);
         when(verificationApplicationRepository.findByBusinessProfileIdAndAccountTypeAndStatusIn(
-                eq(profileId), eq(VerificationAccountType.BUSINESS), anyCollection()))
+                profileId, VerificationAccountType.BUSINESS, EXPECTED_OPEN))
                 .thenReturn(Optional.of(draft));
         when(checklistItemRepository.findAllByChecklistVersionIdOrderByDisplayOrderAsc(version.getId()))
                 .thenReturn(List.of(item));
@@ -162,9 +168,9 @@ class BusinessVerificationQueryServiceTest {
                 profileId, VerificationAccountType.BUSINESS, VerificationApplicationStatus.APPROVED))
                 .thenReturn(false);
         when(verificationApplicationRepository.findByBusinessProfileIdAndAccountTypeAndStatusIn(
-                eq(profileId), eq(VerificationAccountType.BUSINESS), anyCollection()))
+                profileId, VerificationAccountType.BUSINESS, EXPECTED_OPEN))
                 .thenReturn(Optional.empty());
-        when(verificationApplicationRepository.findFirstByBusinessProfileIdAndAccountTypeOrderByCreatedAtDesc(
+        when(verificationApplicationRepository.findFirstByBusinessProfileIdAndAccountTypeOrderByCreatedAtDescIdDesc(
                 profileId, VerificationAccountType.BUSINESS))
                 .thenReturn(Optional.of(legacyRejected));
         when(verificationDocumentRepository.countByVerificationApplicationId(appId)).thenReturn(2L);
@@ -178,7 +184,55 @@ class BusinessVerificationQueryServiceTest {
         assertTrue(result.canCreateDraft());
         assertEquals(VerificationApplicationStatus.REJECTED, result.currentStatus());
         assertNull(result.application().checklistVersion());
-        verifyNoInteractions(checklistItemRepository);
+        assertFalse(result.checklistAvailable());
+        verify(checklistItemRepository).existsByChecklistVersion_Status(ChecklistVersionStatus.ACTIVE);
+        verifyNoMoreInteractions(checklistItemRepository);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "NONE,          false, false, true",
+            "DRAFT,         false, true,  false",
+            "PENDING,       false, true,  false",
+            "NEEDS_CHANGES, false, true,  false",
+            "REJECTED,      false, false, true",
+            "APPROVED,      true,  false, false",
+            "REJECTED,      true,  false, false"
+    })
+    void eligibilityIsIndependentOfPlatformReadiness(String state, boolean verified, boolean open, boolean eligible) {
+        when(userRepository.findById(userId)).thenReturn(Optional.of(owner));
+        when(businessProfileRepository.findByUserId(userId)).thenReturn(Optional.of(profile));
+        VerificationApplicationStatus status = state.equals("NONE") ? null : VerificationApplicationStatus.valueOf(state);
+        VerificationApplication application = null;
+        if (status != null) {
+            application = mock(VerificationApplication.class);
+            when(application.getId()).thenReturn(UUID.randomUUID());
+            when(application.getStatus()).thenReturn(status);
+        }
+        when(verificationApplicationRepository.existsByBusinessProfileIdAndAccountTypeAndStatus(
+                profileId, VerificationAccountType.BUSINESS, VerificationApplicationStatus.APPROVED)).thenReturn(verified);
+        when(verificationApplicationRepository.findByBusinessProfileIdAndAccountTypeAndStatusIn(
+                profileId, VerificationAccountType.BUSINESS, EXPECTED_OPEN))
+                .thenReturn(open ? Optional.of(application) : Optional.empty());
+        when(verificationApplicationRepository.findFirstByBusinessProfileIdAndAccountTypeOrderByCreatedAtDescIdDesc(
+                profileId, VerificationAccountType.BUSINESS)).thenReturn(open ? Optional.empty() : Optional.ofNullable(application));
+        when(checklistItemRepository.existsByChecklistVersion_Status(ChecklistVersionStatus.ACTIVE))
+                .thenReturn(false, true);
+
+        for (boolean available : List.of(false, true)) {
+            BusinessVerificationCurrentResponse result = queryService.getCurrentApplication();
+            assertEquals(verified, result.verified());
+            assertEquals(open, result.hasActiveApplication());
+            assertEquals(eligible, result.canCreateDraft());
+            assertEquals(available, result.checklistAvailable());
+            assertEquals(status, result.currentStatus());
+            if (application != null) {
+                assertEquals(application.getId(), result.application().id());
+            }
+        }
+        verify(checklistItemRepository, times(2)).existsByChecklistVersion_Status(ChecklistVersionStatus.ACTIVE);
+        verify(verificationApplicationRepository, times(open ? 0 : 2))
+                .findFirstByBusinessProfileIdAndAccountTypeOrderByCreatedAtDescIdDesc(profileId, VerificationAccountType.BUSINESS);
     }
 
     @Test

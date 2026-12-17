@@ -53,7 +53,7 @@ public class BusinessVerificationHistoryService {
                 .getId();
 
         List<VerificationApplication> applications =
-                verificationApplicationRepository.findAllByBusinessProfileIdAndAccountTypeOrderByCreatedAtDesc(
+                verificationApplicationRepository.findAllByBusinessProfileIdAndAccountTypeOrderByCreatedAtDescIdDesc(
                         businessProfileId,
                         VerificationAccountType.BUSINESS
                 );

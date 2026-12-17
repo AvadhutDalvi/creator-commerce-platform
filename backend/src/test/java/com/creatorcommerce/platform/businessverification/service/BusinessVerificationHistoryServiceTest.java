@@ -89,7 +89,7 @@ class BusinessVerificationHistoryServiceTest {
     void returnsEmptyHistoryWithoutBatchQueriesWhenNoneExist() {
         when(userRepository.findById(userId)).thenReturn(Optional.of(owner));
         when(businessProfileRepository.findByUserId(userId)).thenReturn(Optional.of(profile));
-        when(verificationApplicationRepository.findAllByBusinessProfileIdAndAccountTypeOrderByCreatedAtDesc(
+        when(verificationApplicationRepository.findAllByBusinessProfileIdAndAccountTypeOrderByCreatedAtDescIdDesc(
                 profileId, VerificationAccountType.BUSINESS))
                 .thenReturn(List.of());
 
@@ -130,7 +130,7 @@ class BusinessVerificationHistoryServiceTest {
 
         when(userRepository.findById(userId)).thenReturn(Optional.of(owner));
         when(businessProfileRepository.findByUserId(userId)).thenReturn(Optional.of(profile));
-        when(verificationApplicationRepository.findAllByBusinessProfileIdAndAccountTypeOrderByCreatedAtDesc(
+        when(verificationApplicationRepository.findAllByBusinessProfileIdAndAccountTypeOrderByCreatedAtDescIdDesc(
                 profileId, VerificationAccountType.BUSINESS))
                 .thenReturn(List.of(currentDraft, legacyRejected));
         when(checklistItemRepository.findAllByChecklistVersionIdInOrderByChecklistVersionIdAscDisplayOrderAsc(
@@ -156,6 +156,24 @@ class BusinessVerificationHistoryServiceTest {
         assertEquals(2L, history.get(1).documentCount());
         assertEquals(1, history.get(1).decisions().size());
         assertEquals("Missing page 2", history.get(1).decisions().getFirst().remarks());
+    }
+
+    @Test
+    void retainsCorrectionPendingIdentityWithoutInventingChecklist() {
+        when(userRepository.findById(userId)).thenReturn(Optional.of(owner));
+        when(businessProfileRepository.findByUserId(userId)).thenReturn(Optional.of(profile));
+        UUID id = UUID.randomUUID();
+        VerificationApplication existing = mock(VerificationApplication.class);
+        when(existing.getId()).thenReturn(id);
+        when(existing.getStatus()).thenReturn(VerificationApplicationStatus.NEEDS_CHANGES);
+        when(verificationApplicationRepository.findAllByBusinessProfileIdAndAccountTypeOrderByCreatedAtDescIdDesc(
+                profileId, VerificationAccountType.BUSINESS)).thenReturn(List.of(existing));
+
+        BusinessVerificationApplicationResponse response = historyService.getApplicationHistory().getFirst();
+        assertEquals(id, response.id());
+        assertEquals(VerificationApplicationStatus.NEEDS_CHANGES, response.status());
+        assertNull(response.checklistVersion());
+        verifyNoInteractions(checklistItemRepository);
     }
 
     @Test

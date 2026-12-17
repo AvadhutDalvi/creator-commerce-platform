@@ -2,6 +2,8 @@ package com.creatorcommerce.platform.businessverification.controller;
 
 import com.creatorcommerce.platform.businessverification.dto.BusinessVerificationApplicationResponse;
 import com.creatorcommerce.platform.businessverification.dto.BusinessVerificationCurrentResponse;
+import com.creatorcommerce.platform.businessverification.dto.BusinessVerificationRequirementsResponse;
+import com.creatorcommerce.platform.businessverification.enums.VerificationRequirementsSource;
 import com.creatorcommerce.platform.businessverification.dto.ChecklistItemSummaryResponse;
 import com.creatorcommerce.platform.businessverification.dto.ChecklistVersionSummaryResponse;
 import com.creatorcommerce.platform.businessverification.enums.ChecklistVersionStatus;
@@ -11,6 +13,7 @@ import com.creatorcommerce.platform.businessverification.exception.ActiveCheckli
 import com.creatorcommerce.platform.businessverification.service.BusinessVerificationDraftService;
 import com.creatorcommerce.platform.businessverification.service.BusinessVerificationHistoryService;
 import com.creatorcommerce.platform.businessverification.service.BusinessVerificationQueryService;
+import com.creatorcommerce.platform.businessverification.service.BusinessVerificationRequirementsService;
 import com.creatorcommerce.platform.common.exception.ResourceConflictException;
 import com.creatorcommerce.platform.common.response.ApiResponse;
 import org.junit.jupiter.api.BeforeEach;
@@ -32,6 +35,7 @@ class BusinessVerificationControllerTest {
     private BusinessVerificationDraftService draftService;
     private BusinessVerificationQueryService queryService;
     private BusinessVerificationHistoryService historyService;
+    private BusinessVerificationRequirementsService requirementsService;
     private BusinessVerificationController controller;
 
     @BeforeEach
@@ -39,7 +43,21 @@ class BusinessVerificationControllerTest {
         draftService = mock(BusinessVerificationDraftService.class);
         queryService = mock(BusinessVerificationQueryService.class);
         historyService = mock(BusinessVerificationHistoryService.class);
-        controller = new BusinessVerificationController(draftService, queryService, historyService);
+        requirementsService = mock(BusinessVerificationRequirementsService.class);
+        controller = new BusinessVerificationController(draftService, queryService, historyService, requirementsService);
+    }
+
+    @Test
+    void requirementsUseTheStandardSuccessEnvelope() {
+        var expected = new BusinessVerificationRequirementsResponse(VerificationRequirementsSource.ACTIVE_CHECKLIST,
+                null, UUID.randomUUID(), 1, "Requirements", null, List.of());
+        when(requirementsService.getRequirements()).thenReturn(expected);
+        var response = controller.getRequirements();
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertNotNull(response.getBody());
+        assertTrue(response.getBody().success());
+        assertEquals(expected, response.getBody().data());
+        assertNotNull(response.getBody().timestamp());
     }
 
     @Test
@@ -61,7 +79,7 @@ class BusinessVerificationControllerTest {
     @Test
     void getCurrentStatusReturnsOkWithServiceDto() {
         BusinessVerificationCurrentResponse expected = new BusinessVerificationCurrentResponse(
-                false, true, false, VerificationApplicationStatus.DRAFT, sampleDraftResponse());
+                false, true, false, VerificationApplicationStatus.DRAFT, sampleDraftResponse(), true);
         when(queryService.getCurrentApplication()).thenReturn(expected);
 
         ResponseEntity<ApiResponse<BusinessVerificationCurrentResponse>> response = controller.getCurrentStatus();
@@ -107,7 +125,7 @@ class BusinessVerificationControllerTest {
 
     @Test
     void allEndpointsRequireBusinessOwnerRole() throws NoSuchMethodException {
-        for (String methodName : List.of("createDraft", "getCurrentStatus", "getApplicationHistory")) {
+        for (String methodName : List.of("createDraft", "getCurrentStatus", "getApplicationHistory", "getRequirements")) {
             PreAuthorize preAuthorize = BusinessVerificationController.class
                     .getMethod(methodName)
                     .getAnnotation(PreAuthorize.class);
