@@ -103,10 +103,9 @@ public class VerificationApplication {
                     || !Objects.equals(previousApplication.getUser().getId(), owner.getId())) {
                 throw new IllegalArgumentException("Previous application does not belong to the same business");
             }
-            if (previousApplication.getStatus() != VerificationApplicationStatus.REJECTED
-                    && previousApplication.getStatus() != VerificationApplicationStatus.NEEDS_CHANGES) {
+            if (previousApplication.getStatus() != VerificationApplicationStatus.REJECTED) {
                 throw new IllegalArgumentException(
-                        "Only REJECTED or NEEDS_CHANGES applications can be linked as previous applications");
+                        "Only REJECTED applications can be linked as previous applications");
             }
         }
 

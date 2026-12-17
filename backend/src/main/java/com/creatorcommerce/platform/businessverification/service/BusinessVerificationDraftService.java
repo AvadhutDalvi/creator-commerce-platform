@@ -28,11 +28,6 @@ import java.util.Set;
 @Service
 public class BusinessVerificationDraftService {
 
-    private static final Set<VerificationApplicationStatus> ACTIVE_STATUSES = Set.of(
-            VerificationApplicationStatus.DRAFT,
-            VerificationApplicationStatus.PENDING
-    );
-
     private static final Set<String> ACTIVE_APPLICATION_UNIQUE_CONSTRAINTS = Set.of(
             "uq_va_business_active_profile",
             "uq_verification_applications_pending_user"
@@ -67,7 +62,7 @@ public class BusinessVerificationDraftService {
         if (verificationApplicationRepository.findByBusinessProfileIdAndAccountTypeAndStatusIn(
                 profile.getId(),
                 VerificationAccountType.BUSINESS,
-                ACTIVE_STATUSES
+                VerificationApplicationStatus.businessOpenStatuses()
         ).isPresent()) {
             throw new ResourceConflictException("An active business verification application already exists");
         }
@@ -115,7 +110,7 @@ public class BusinessVerificationDraftService {
 
     private VerificationApplication resolveEligiblePreviousApplication(BusinessProfile profile) {
         return verificationApplicationRepository
-                .findFirstByBusinessProfileIdAndAccountTypeOrderByCreatedAtDesc(
+                .findFirstByBusinessProfileIdAndAccountTypeOrderByCreatedAtDescIdDesc(
                         profile.getId(),
                         VerificationAccountType.BUSINESS
                 )
@@ -126,8 +121,7 @@ public class BusinessVerificationDraftService {
                         throw new IllegalStateException(
                                 "Previous verification application does not belong to the business profile");
                     }
-                    if (latest.getStatus() == VerificationApplicationStatus.REJECTED
-                            || latest.getStatus() == VerificationApplicationStatus.NEEDS_CHANGES) {
+                    if (latest.getStatus() == VerificationApplicationStatus.REJECTED) {
                         return latest;
                     }
                     throw new ResourceConflictException(
@@ -159,7 +153,7 @@ public class BusinessVerificationDraftService {
             return false;
         }
         String normalized = constraintName.toLowerCase(Locale.ROOT);
-        return ACTIVE_APPLICATION_UNIQUE_CONSTRAINTS.stream().anyMatch(normalized::contains);
+        return ACTIVE_APPLICATION_UNIQUE_CONSTRAINTS.contains(normalized);
     }
 
     private static boolean messageMentionsActiveUniqueConstraint(String message) {
@@ -167,6 +161,7 @@ public class BusinessVerificationDraftService {
             return false;
         }
         String normalized = message.toLowerCase(Locale.ROOT);
-        return ACTIVE_APPLICATION_UNIQUE_CONSTRAINTS.stream().anyMatch(normalized::contains);
+        return ACTIVE_APPLICATION_UNIQUE_CONSTRAINTS.stream()
+                .anyMatch(name -> normalized.contains("\"" + name + "\""));
     }
 }

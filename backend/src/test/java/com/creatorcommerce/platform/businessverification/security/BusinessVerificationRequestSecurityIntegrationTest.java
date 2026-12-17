@@ -10,6 +10,8 @@ import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -269,6 +271,7 @@ class BusinessVerificationRequestSecurityIntegrationTest {
         assertFalse(emptyCurrentData.path("verified").asBoolean());
         assertFalse(emptyCurrentData.path("hasActiveApplication").asBoolean());
         assertTrue(emptyCurrentData.path("canCreateDraft").asBoolean());
+        assertTrue(emptyCurrentData.path("checklistAvailable").asBoolean());
         assertTrue(emptyCurrentData.path("application").isNull());
 
         MvcResult emptyHistory = mockMvc.perform(get("/api/business/verification/applications")
@@ -349,6 +352,133 @@ class BusinessVerificationRequestSecurityIntegrationTest {
         assertEquals(405, methodNotAllowed.getResponse().getStatus(),
                 methodNotAllowed.getResponse().getContentAsString());
         assertSafeErrorBody(methodNotAllowed.getResponse().getContentAsString());
+    }
+
+    @Test
+    void eligibilityIsSeparateFromReadinessAndCorrectionsKeepTheirIdentity() throws Exception {
+        User owner = createUser(UserRole.BUSINESS_OWNER, true);
+        BusinessProfile profile = createBusinessProfile(owner, "Corrections");
+        String authorization = "Bearer " + jwtService.generateToken(owner);
+        String base = "/api/business/verification";
+        MvcResult initial = mockMvc.perform(get(base + "/current").header("Authorization", authorization)).andReturn();
+        assertEquals(200, initial.getResponse().getStatus());
+        JsonNode data = jsonMapper.readTree(initial.getResponse().getContentAsString()).path("data");
+        assertTrue(data.path("canCreateDraft").asBoolean());
+        assertTrue(data.path("checklistAvailable").isBoolean());
+        assertFalse(data.path("checklistAvailable").asBoolean());
+
+        UUID id = insertHistoricalApplication(owner.getId(), profile.getId(), null, "NEEDS_CHANGES",
+                Instant.now().minusSeconds(300), Instant.now());
+        assertEquals(409, mockMvc.perform(post(base + "/applications").header("Authorization", authorization))
+                .andReturn().getResponse().getStatus());
+        createActiveChecklistVersion("Ready", "TEST");
+        assertEquals(409, mockMvc.perform(post(base + "/applications").header("Authorization", authorization))
+                .andReturn().getResponse().getStatus());
+        MvcResult current = mockMvc.perform(get(base + "/current").header("Authorization", authorization)).andReturn();
+        assertEquals(200, current.getResponse().getStatus());
+        JsonNode state = jsonMapper.readTree(current.getResponse().getContentAsString()).path("data");
+        assertTrue(state.path("hasActiveApplication").asBoolean());
+        assertTrue(state.path("canCreateDraft").isBoolean());
+        assertFalse(state.path("canCreateDraft").asBoolean());
+        assertTrue(state.path("checklistAvailable").asBoolean());
+        assertEquals("NEEDS_CHANGES", state.path("currentStatus").asString());
+        assertEquals(id.toString(), state.path("application").path("id").asString());
+        MvcResult history = mockMvc.perform(get(base + "/applications").header("Authorization", authorization)).andReturn();
+        assertEquals(200, history.getResponse().getStatus());
+        JsonNode rows = jsonMapper.readTree(history.getResponse().getContentAsString()).path("data");
+        assertEquals(1, rows.size());
+        assertEquals(id.toString(), rows.get(0).path("id").asString());
+    }
+
+    private static final String REQUIREMENTS = "/api/business/verification/requirements";
+
+    @Test
+    void requirementsEnforceAuthenticationAndPersistedOwnerStatus() throws Exception {
+        assertEquals(401, mockMvc.perform(get(REQUIREMENTS)).andReturn().getResponse().getStatus());
+        for (UserRole role : List.of(UserRole.CREATOR, UserRole.ADMIN)) {
+            String bearer = "Bearer " + jwtService.generateToken(createUser(role, true));
+            assertEquals(403, mockMvc.perform(get(REQUIREMENTS).header("Authorization", bearer))
+                    .andReturn().getResponse().getStatus());
+        }
+        for (boolean deactivate : List.of(true, false)) {
+            User owner = createUser(UserRole.BUSINESS_OWNER, true);
+            createBusinessProfile(owner, "Former owner");
+            String bearer = "Bearer " + jwtService.generateToken(owner);
+            if (deactivate) {
+                owner.setActive(false);
+            } else {
+                owner.setRole(UserRole.CREATOR);
+            }
+            userRepository.saveAndFlush(owner);
+            assertEquals(403, mockMvc.perform(get(REQUIREMENTS).header("Authorization", bearer))
+                    .andReturn().getResponse().getStatus());
+        }
+    }
+
+    @Test
+    void requirementsReportMissingActiveAndMissingPinSeparately() throws Exception {
+        User owner = createUser(UserRole.BUSINESS_OWNER, true);
+        BusinessProfile profile = createBusinessProfile(owner, "Legacy");
+        String bearer = "Bearer " + jwtService.generateToken(owner);
+        var missing = mockMvc.perform(get(REQUIREMENTS).header("Authorization", bearer)).andReturn().getResponse();
+        assertEquals(503, missing.getStatus());
+        assertSafeErrorBody(missing.getContentAsString());
+
+        createActiveChecklistVersion("Current", "GST_CERTIFICATE");
+        insertHistoricalApplication(owner.getId(), profile.getId(), null, "PENDING", Instant.now(), null);
+        var conflict = mockMvc.perform(get(REQUIREMENTS).header("Authorization", bearer)).andReturn().getResponse();
+        assertEquals(409, conflict.getStatus());
+        assertSafeErrorBody(conflict.getContentAsString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"PENDING", "NEEDS_CHANGES", "APPROVED", "REJECTED"})
+    void requirementsRespectOwnerAndLifecycleAcrossRotation(String status) throws Exception {
+        UUID old = createActiveChecklistVersion("Original", "BUSINESS_CERTIFICATE");
+        User owner = createUser(UserRole.BUSINESS_OWNER, true);
+        BusinessProfile profile = createBusinessProfile(owner, "Original owner");
+        Instant now = Instant.now();
+        UUID application = insertHistoricalApplication(owner.getId(), profile.getId(), old, status,
+                now, status.equals("PENDING") ? null : now);
+        jdbc.update("UPDATE verification_checklist_versions SET status='RETIRED', retired_at=now() WHERE status='ACTIVE'");
+        UUID active = createActiveChecklistVersion("Replacement", "GST_CERTIFICATE");
+        User other = createUser(UserRole.BUSINESS_OWNER, true);
+        BusinessProfile otherProfile = createBusinessProfile(other, "Other owner");
+        UUID otherId = insertHistoricalApplication(other.getId(), otherProfile.getId(), active, "PENDING", now, null);
+        String snapshot = "SELECT * FROM verification_applications ORDER BY id";
+        var before = jdbc.queryForList(snapshot);
+        var response = mockMvc.perform(get(REQUIREMENTS)
+                        .param("businessProfileId", otherProfile.getId().toString())
+                        .param("applicationId", otherId.toString())
+                        .param("checklistVersionId", active.toString())
+                        .header("Authorization", "Bearer " + jwtService.generateToken(owner)))
+                .andReturn().getResponse();
+        assertEquals(200, response.getStatus());
+        JsonNode data = jsonMapper.readTree(response.getContentAsString()).path("data");
+        boolean rejected = status.equals("REJECTED");
+        assertEquals((rejected ? active : old).toString(), data.path("checklistVersionId").asString());
+        if (rejected) {
+            assertTrue(data.path("applicationId").isNull());
+        } else {
+            assertEquals(application.toString(), data.path("applicationId").asString());
+        }
+        assertEquals(before, jdbc.queryForList(snapshot));
+    }
+
+    @Test
+    void approvedHistoryBreaksCreationTimeTiesByDescendingId() throws Exception {
+        User owner = createUser(UserRole.BUSINESS_OWNER, true);
+        BusinessProfile profile = createBusinessProfile(owner, "Approved history");
+        UUID version = createActiveChecklistVersion("Original", "GST_CERTIFICATE");
+        Instant now = Instant.now();
+        UUID first = insertHistoricalApplication(owner.getId(), profile.getId(), version, "APPROVED", now, now);
+        UUID second = insertHistoricalApplication(owner.getId(), profile.getId(), version, "APPROVED", now, now);
+        insertHistoricalApplication(owner.getId(), profile.getId(), version, "REJECTED", now.plusSeconds(1), now.plusSeconds(2));
+        String expected = first.toString().compareTo(second.toString()) > 0 ? first.toString() : second.toString();
+        var response = mockMvc.perform(get(REQUIREMENTS)
+                .header("Authorization", "Bearer " + jwtService.generateToken(owner))).andReturn().getResponse();
+        assertEquals(200, response.getStatus());
+        assertEquals(expected, jsonMapper.readTree(response.getContentAsString()).path("data").path("applicationId").asString());
     }
 
     private void assertSafeErrorBody(String content) throws Exception {

@@ -7,6 +7,7 @@ public record BusinessVerificationCurrentResponse(
         boolean hasActiveApplication,
         boolean canCreateDraft,
         VerificationApplicationStatus currentStatus,
-        BusinessVerificationApplicationResponse application
+        BusinessVerificationApplicationResponse application,
+        boolean checklistAvailable
 ) {
 }
