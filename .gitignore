@@ -87,6 +87,18 @@ venv/
 # ==========================================
 uploads/
 storage/
+# Keep only Business Verification storage Java sources visible.
+!/backend/src/main/java/com/creatorcommerce/platform/businessverification/storage/
+/backend/src/main/java/com/creatorcommerce/platform/businessverification/storage/*
+!/backend/src/main/java/com/creatorcommerce/platform/businessverification/storage/*.java
+!/backend/src/main/java/com/creatorcommerce/platform/businessverification/storage/cloudinary/
+/backend/src/main/java/com/creatorcommerce/platform/businessverification/storage/cloudinary/*
+!/backend/src/main/java/com/creatorcommerce/platform/businessverification/storage/cloudinary/*.java
+!/backend/src/test/java/com/creatorcommerce/platform/businessverification/storage/
+/backend/src/test/java/com/creatorcommerce/platform/businessverification/storage/*
+!/backend/src/test/java/com/creatorcommerce/platform/businessverification/storage/cloudinary/
+/backend/src/test/java/com/creatorcommerce/platform/businessverification/storage/cloudinary/*
+!/backend/src/test/java/com/creatorcommerce/platform/businessverification/storage/cloudinary/*.java
 
 
 # Environment variables and secrets
