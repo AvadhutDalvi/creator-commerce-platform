@@ -97,7 +97,9 @@ public class BusinessVerificationApplicationMapper {
                 decision.getId(),
                 decision.getDecision(),
                 decision.getRemarks(),
-                decision.getCreatedAt()
+                decision.getCreatedAt(),
+                decision.getSubmission() == null ? null : decision.getSubmission().getId(),
+                decision.getSubmission() == null ? null : decision.getSubmission().getSubmissionNumber()
         );
     }
 }

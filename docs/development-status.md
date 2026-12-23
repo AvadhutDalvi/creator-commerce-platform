@@ -2,9 +2,11 @@
 
 **Onboarding Git baseline recorded on 14 December 2026** — branch `develop`, commit `a653f56815f06504afb66b816865e9ddaa53ef61` (`merge: add business verification foundation and APIs`). The local `origin/develop` reference matched HEAD at onboarding. Remote state and live database migration status were not independently checked.
 
-The [project context](../PROJECT_CONTEXT.md) describes the architecture and working conventions. The onboarding baseline predates Milestones 3.1, 4 and 5. It does not establish a revision, deployment or live migration status for later work.
+The [project context](../PROJECT_CONTEXT.md) describes the architecture and working conventions. The onboarding baseline predates Milestone 3.1 and later work. It does not establish the current revision, deployment or applied migration versions.
 
-**MVP decision · 17 December 2026** — The owner [accepted the Business Verification document management backend through B6](architecture/business-verification-mvp-closure.md). **B6.1 is deferred and incomplete.** Frontend integration is pending. Application submission and administrator review are unimplemented. B7 has not started.
+**Historical decision · 17 December 2026** — The owner [accepted the Business Verification document management backend through B6](architecture/business-verification-mvp-closure.md) for MVP development. B6.1 remains deferred and incomplete.
+
+**Current status** — Business Verification is implemented through B7.3, including the accepted owner-read consistency remediation. Continued MVP development and frontend integration using controlled fixtures can proceed. Frontend integration is incomplete. Live-provider staging and production release remain unapproved.
 
 ## Completed work
 
@@ -14,7 +16,7 @@ The [project context](../PROJECT_CONTEXT.md) describes the architecture and work
 | Creator profiles and categories | Owner profile updates, public username lookup, active category listing and multiple category associations |
 | Business profiles | Registration creates the profile. Owners can retrieve and update it. |
 | YouTube integration | YouTube is the only enabled MVP social provider. OAuth initiation and callback, single-use state, PKCE, channel lookup, encrypted credentials, refresh, reconnect, account listing and local disconnect are implemented. |
-| Business Verification | Fixed requirements, drafts, current status, application history and owner-managed private PDFs through B6. |
+| Business Verification | Fixed V1 requirements, owner-authorized drafts, private PDFs and recovery, immutable submission snapshots, administrator review, audited approval or rejection, owner status and history. |
 
 ## Business Verification milestones
 
@@ -28,10 +30,11 @@ The [project context](../PROJECT_CONTEXT.md) describes the architecture and work
 
 [V12](../backend/src/main/resources/db/migration/V12__align_business_verification_open_application_lifecycle.sql) includes `NEEDS_CHANGES` alongside `DRAFT` and `PENDING` in the business open-application index. The V2 pending index is unchanged. Current status prefers an open application. History and latest selection break equal creation timestamps by descending UUID.
 
-| Latest status | Current implementation | Approved MVP behavior |
-| --- | --- | --- |
-| `NEEDS_CHANGES` | Keeps the original application open and visible. A new draft returns HTTP 409. | Correct documents and resubmit **the same application**, preserving its identity and history. |
-| `REJECTED` | Allows a new draft linked to the rejected application. | Create a **new application linked to the rejected application** when reapplying. |
+| Status | Current behavior |
+| --- | --- |
+| `NEEDS_CHANGES` | Historical applications remain open and visible. A new draft returns HTTP 409. B7.3 cannot issue this decision. |
+| `REJECTED` | An eligible owner can create a new draft linked to the rejected application. |
+| `APPROVED` | Any previous approval blocks ordinary reapplication. |
 
 The [application factory](../backend/src/main/java/com/creatorcommerce/platform/businessverification/entity/VerificationApplication.java), draft service and [draft tests](../backend/src/test/java/com/creatorcommerce/platform/businessverification/service/BusinessVerificationDraftServiceTest.java) reflect the current rule. The [database design](database/database-design.md) records the V11/V12 distinction. Document correction and same-application resubmission are still future work.
 
@@ -61,28 +64,51 @@ HTTP 401 covers unauthenticated requests, 403 covers forbidden actors and 404 co
 
 ### Milestone 5 · Document management accepted through B6
 
-[V14](database/database-design.md#v14-managed-documents) tracks PDF metadata, replacement history and upload operations. The [owner APIs](architecture/private-business-pdfs.md#owner-document-api) support draft-only uploads and replacements, history, operation status and active-only private downloads. B6 hardened oversized-request handling and download disconnects.
+[V14](database/database-design.md#v14-managed-documents) tracks PDF metadata, replacement history and upload operations. With storage enabled, the [owner APIs](architecture/private-business-pdfs.md#owner-document-api) allow draft-only upload and replacement, history, operation polling and private downloads of active, undeleted originals. Validation rejects malformed, encrypted or oversized PDFs (5 MiB maximum). B6 hardened oversized-request handling and download disconnects.
 
-### Outstanding verification and workflows
+Idempotency keys identify upload retries. [Recovery](../backend/src/main/java/com/creatorcommerce/platform/businessverification/service/BusinessVerificationDocumentRecoveryService.java) inspects uncertain operations and checks the private original against its expected digest before publication. It avoids automatic redispatch. An unconfirmed operation can block another upload for that type and prevent submission, even for optional evidence.
 
-- **B6.1 and production hardening.** Live REST-to-Cloudinary verification requires a confirmed isolated environment and safe cleanup plan. [Provider response validation](architecture/business-verification-b6-1-adapter-remediation.md), concurrent changes to the same asset, orphan reconciliation and the [production-readiness backlog](architecture/business-verification-mvp-closure.md#deferred-backlog-and-production-readiness-requirements) remain open. MVP acceptance grants no production sign-off.
-- **Frontend and submission.** The owner interface and end-to-end journey are pending. There is no application submission or resubmission workflow.
-- **Administrator workflow.** The `ADMIN` role, [RBAC example](../backend/src/main/java/com/creatorcommerce/platform/identity/controller/RbacTestController.java) and decision model exist. There is no administrator queue, document review API or service for approving, rejecting or requesting changes.
+### B7.1–B7.3 · Submission, review and decisions
+
+| Stage | Implemented behavior |
+| --- | --- |
+| B7.1 · Submission | The authenticated owner submits a draft without selecting evidence IDs. The service checks the pinned checklist, mandatory documents and unfinished operations. [V15](../backend/src/main/resources/db/migration/V15__add_business_verification_submission_snapshots.sql) seals the first submission and its exact evidence membership, including active optional evidence. The application becomes `PENDING`. |
+| B7.2 · Review | Persisted active administrators can page through eligible pending submissions, view current profile details and inspect the pinned requirements and submitted evidence. [Private retrieval](../backend/src/main/java/com/creatorcommerce/platform/businessverification/service/AdminVerificationEvidenceService.java) verifies the original, rechecks administrator access and snapshot membership after transfer, and records access before releasing bytes. Historical pending applications without snapshots are excluded. |
+| B7.3 · Decisions | The [decision service](../backend/src/main/java/com/creatorcommerce/platform/businessverification/service/AdminVerificationDecisionService.java) locks the application and revalidates the persisted administrator under lock. [V16](../backend/src/main/resources/db/migration/V16__add_business_verification_submission_decisions.sql) allows one immutable managed decision per submission. Approval or rejection, the review timestamp and the audit event commit together. Remarks are owner-visible, optional for approval and mandatory for rejection, with a 1,000-character limit after trimming. |
+
+Current status and history include decision outcomes, remarks, timestamps and submission IDs and numbers. Historical decisions without a known submission retain null attribution. Decided applications leave the pending queue.
+
+**Independent review and accepted remediation.** The [B7.3 review](architecture/business-verification-b7-3-independent-review.md) returned **PASS WITH CONCERNS** and identified mixed snapshots during concurrent decisions. Both owner reads now use read-only PostgreSQL `REPEATABLE_READ` transactions. Each response reflects one snapshot. A decision committed during a read may first appear in the next request.
+
+**Current MVP scope.** Administrator decisions are limited to approval and rejection. B7.4 requests for changes, same-application correction and resubmission, Checklist V2 and conditional GST or Udyam declarations remain deferred.
+
+### Outstanding verification and deployment requirements
+
+- **Frontend and staging configuration.** Complete the owner and administrator journeys. Decide how browser origins will be handled through CORS or a same-origin proxy, configure document storage explicitly and validate packaged PDF parser execution and capacity under staging limits.
+- **B6.1 · Live storage.** Verify the REST workflow with synthetic PDFs in a confirmed isolated Cloudinary environment with safe cleanup. Resolve [ambiguous upload responses and per-asset deletion acknowledgements](architecture/business-verification-b6-1-adapter-remediation.md). A missing public ID alone cannot confirm a dispatched deletion. Account for concurrent mutation and orphaned assets.
+- **Recovery.** Provide escalation and a reliable operator resolution path for persistently uncertain uploads. Reconcile already published documents against missing or changed provider objects. Review any snapshotless pending records before using historical data.
+- **Production.** Malware scanning and quarantine are unimplemented. Define monitoring and alerts, retention and deletion policy, backup and recovery procedures, access controls, secret rotation and production security checks. See the [document management backlog](architecture/business-verification-mvp-closure.md#deferred-backlog-and-production-readiness-requirements).
 
 ## Other unfinished work
 
 | Status | Scope |
 | --- | --- |
 | Partial | YouTube refresh logic exists. Automated refresh scheduling is absent. [Disconnect](api/social-accounts.md) removes local credentials and retains profile history. It does not revoke access at Google. |
-| Schema only | Creator portfolios, creator verification records, campaigns and applications, offer versions and acceptances, collaborations, deliverables, revisions, disputes, reviews, payments, notifications, audit and outbox tables lack complete application workflows. |
+| Schema foundations | Creator portfolios, creator verification, campaigns and campaign applications, offers, collaborations, deliverables, disputes, reviews, payments, notifications and outbox processing lack complete workflows. Business Verification already writes evidence-access and decision audit events. |
 | Planned and unimplemented | Creator and campaign discovery, mutual acceptance of immutable final terms, aggregate campaign budget enforcement, Razorpay processing, versioned fee accounting and the frontend. |
 | Explicitly deferred | Instagram OAuth/API activation, platform fee activation, OCR, AI verification and automatic government registry checks. |
+
+## Historical verification after the B7.3 owner-read fix · 23 December 2026
+
+The [PostgreSQL 17 consistency tests](../backend/src/test/java/com/creatorcommerce/platform/businessverification/service/BusinessVerificationOwnerReadConsistencyIntegrationTest.java) reproduced the defect before remediation. Six concurrent cases failed and two sequential controls passed. After the fix, all eight passed. The concurrent tests checked actual isolation through the transaction-bound JPA session, paused after real queries, confirmed an independent administrator commit and compared the in-flight and fresh responses.
+
+The recorded full backend run had **474 tests, 463 passed, zero failures or errors and 11 disabled Instagram cases skipped**. All 329 Business Verification tests passed, including the eight consistency tests. These historical results do not verify live Cloudinary delivery, deployment or release approval.
 
 ## Milestone 5 test evidence · 17 December 2026
 
 These are historical runs with overlapping coverage. Do not add the counts together.
 
-**B6 — latest accepted stage.** The [full backend regression](architecture/business-verification-b6.md) recorded 311 tests across 43 suites. All 166 Business Verification tests passed. Overall, 300 passed, 11 Instagram cases were skipped and there were no failures or errors. The targeted rerun passed 22 cases after fixes. Real loopback HTTP and disposable PostgreSQL 17 exercised the owner workflow with mocked storage.
+**B6 — document management acceptance baseline.** The [full backend regression](architecture/business-verification-b6.md) recorded 311 tests across 43 suites. All 166 Business Verification tests passed. Overall, 300 passed, 11 Instagram cases were skipped and there were no failures or errors. The targeted rerun passed 22 cases after fixes. Real loopback HTTP and disposable PostgreSQL 17 exercised the owner workflow with mocked storage.
 
 **B6.1 — deferred.** The [live preflight](architecture/business-verification-b6-1.md) stopped before provider execution. The [initial offline run](architecture/business-verification-b6-1-safety-review.md) passed 14 mocked cases. The [final offline run](architecture/business-verification-b6-1-final-hardening.md) passed 35, including those 14. Five passing cases reproduced known limitations. The later adapter investigation made no production changes and ran no tests.
 

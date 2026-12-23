@@ -6,4 +6,5 @@ import java.util.UUID;
 
 public interface VerificationSubmissionRepository extends JpaRepository<VerificationSubmission, UUID> {
     boolean existsByApplicationId(UUID applicationId);
+    java.util.Optional<VerificationSubmission> findByIdAndApplicationId(UUID id, UUID applicationId);
 }

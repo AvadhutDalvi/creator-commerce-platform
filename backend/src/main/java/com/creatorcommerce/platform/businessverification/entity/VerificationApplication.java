@@ -145,6 +145,19 @@ public class VerificationApplication {
         status = VerificationApplicationStatus.PENDING;
     }
 
+    public void applyDecision(VerificationDecision review) {
+        if (accountType != VerificationAccountType.BUSINESS || status != VerificationApplicationStatus.PENDING
+                || reviewedAt != null || review.getVerificationApplication() != this || review.getSubmission() == null) {
+            throw new IllegalStateException("Invalid business review");
+        }
+        status = switch (review.getDecision()) {
+            case APPROVED -> VerificationApplicationStatus.APPROVED;
+            case REJECTED -> VerificationApplicationStatus.REJECTED;
+            default -> throw new IllegalStateException("Unsupported decision");
+        };
+        reviewedAt = Objects.requireNonNull(review.getCreatedAt());
+    }
+
     public boolean isModifiableDraft() {
         return status == VerificationApplicationStatus.DRAFT;
     }
