@@ -9,6 +9,8 @@ public record VerificationDecisionSummaryResponse(
         UUID id,
         VerificationDecisionType decision,
         String remarks,
-        OffsetDateTime createdAt
+        OffsetDateTime createdAt,
+        UUID submissionId,
+        Integer submissionNumber
 ) {
 }

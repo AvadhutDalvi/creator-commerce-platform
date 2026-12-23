@@ -10,6 +10,7 @@ import com.creatorcommerce.platform.businessverification.repository.Verification
 import com.creatorcommerce.platform.businessverification.repository.VerificationDecisionRepository;
 import com.creatorcommerce.platform.businessverification.repository.VerificationDocumentRepository;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
@@ -46,7 +47,7 @@ public class BusinessVerificationHistoryService {
         this.mapper = mapper;
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<BusinessVerificationApplicationResponse> getApplicationHistory() {
         UUID businessProfileId = actorResolver.resolveBusinessOwnerForRead()
                 .businessProfile()

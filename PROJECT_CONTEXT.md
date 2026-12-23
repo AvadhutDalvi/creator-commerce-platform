@@ -1,12 +1,12 @@
 # Creator Commerce Platform (InfluenceBridge)
 
-InfluenceBridge connects businesses with content creators. The intended marketplace lets businesses publish campaigns, creators discover and apply for work, and both parties negotiate terms, manage deliverables and settle payments. The backend implements accounts, profiles, YouTube connections and business verification through document management.
+InfluenceBridge connects businesses with content creators. The intended marketplace lets businesses publish campaigns, creators discover and apply for work, and both parties negotiate terms, manage deliverables and settle payments. The backend implements accounts, profiles, YouTube connections and business verification through manual administrator approval or rejection (B7.3).
 
 **Onboarding baseline · 14 December 2026** — `develop` at `a653f56` (`merge: add business verification foundation and APIs`). The locally recorded `origin/develop` matched HEAD during onboarding. No fresh remote check was performed.
 
-**MVP decision · 17 December 2026** — The owner [accepted the Business Verification document management backend through B6](docs/architecture/business-verification-mvp-closure.md). **B6.1 is deferred and incomplete.** Live REST-to-Cloudinary verification and production hardening remain outstanding. Frontend integration is pending. Application submission and administrator review are unimplemented. B7 has not started.
+**Historical decision · 17 December 2026** — The owner [accepted document management through B6](docs/architecture/business-verification-mvp-closure.md) for MVP development. B6.1 live REST-to-Cloudinary verification remains deferred and incomplete.
 
-See [development status](docs/development-status.md) for the accepted scope, historical test evidence and remaining work. MVP acceptance does not establish production readiness.
+**Current readiness** — The backend through B7.3 includes the accepted owner-read consistency fix. Frontend integration can begin with controlled fixtures and remains incomplete. Live-provider staging and production release are not approved. See [development status](docs/development-status.md) for review findings, test evidence and deployment prerequisites.
 
 ## Where to start
 
@@ -26,7 +26,7 @@ The backend is a modular monolith built with Java 25, Spring Boot 4.1.2, Spring 
 | `business` | Business owner profile retrieval and updates |
 | `category` | Active category listing |
 | `social` | YouTube OAuth, channel identity, encrypted credentials, refresh, listing and local disconnect |
-| `businessverification` | Owner resolution, fixed requirements, drafts, status, history, private PDF management and upload recovery |
+| `businessverification` | Owner authorization, requirements, drafts, private PDFs and recovery, submission snapshots, administrator review and decisions, owner status and history |
 | `common` | API response envelope, exception handling and application health |
 
 Controllers validate requests and delegate business rules to services. Services define transaction boundaries, use repositories for persistence and map results to DTOs. Keep controllers thin, use Bean Validation and route domain errors through the shared exception handler.
@@ -39,26 +39,34 @@ Derive ownership from the principal. For sensitive actions, reload the persisted
 
 ### Persistence and concurrency
 
-Flyway migrations V1–V12 define the schema. V13 provisions the initial checklist. V14 adds managed document history and operation tracking. Add new migrations for changes and preserve applied migrations. Hibernate validates mappings with `ddl-auto=validate` and Open Session in View is disabled. Load required relationships within transactions. Use read-only transactions for queries, explicit locking where concurrent writes compete and database constraints for final enforcement.
+Flyway V13 provisions the initial checklist, V14 tracks document history and upload operations, V15 seals submission evidence and V16 links decisions to submissions. Migration files describe the intended schema. Verify the applied versions separately for each environment. Preserve applied migrations and add new ones for changes. Hibernate validates mappings with `ddl-auto=validate` and Open Session in View is disabled. Load relationships within transactions, lock competing writes explicitly and protect invariants with database constraints.
 
 ## Business Verification MVP
 
-1. **Schema.** [V11](backend/src/main/resources/db/migration/V11__add_business_verification_foundation.sql) extends V2 with business profile ownership, drafts, versioned checklists and constraints on active applications and predecessor links.
-2. **Domain and services.** Five entity/repository pairs cover applications, checklist versions, items, documents and decisions. Draft creation locks the owner's profile, checks eligibility and pins the active checklist version.
-3. **Owner APIs.** Business owners can create a draft, read current status and view history with document counts and decision summaries.
+**Owner and draft.** The backend resolves the authenticated principal, checks the active persisted business-owner account and scopes access to its business profile. Draft creation locks the profile, checks eligibility and pins a nonempty active checklist. [V11](backend/src/main/resources/db/migration/V11__add_business_verification_foundation.sql) introduced business ownership, drafts and versioned checklists.
 
 **Milestone 4 policy.** [V13](backend/src/main/resources/db/migration/V13__provision_fixed_business_verification_requirements.sql) lists Business Certificate and GST Certificate as mandatory for every business under platform policy. Udyam Certificate is optional. All three appear without legal or registration questions. The platform makes no claim about legal GST obligations or certificate authenticity.
 
-**Milestone 3.1.** V11 counted only `DRAFT` and `PENDING` as open. [V12](backend/src/main/resources/db/migration/V12__align_business_verification_open_application_lifecycle.sql) includes `NEEDS_CHANGES` in the one-open-application rule. A request for changes keeps the application UUID and blocks a second draft. Correction and resubmission on that same application remain future work. Only a rejected application can be the predecessor of a new draft. Any previous approval still blocks reapplication.
+**Lifecycle.** [V12](backend/src/main/resources/db/migration/V12__align_business_verification_open_application_lifecycle.sql) permits one open application per business profile. Historical `NEEDS_CHANGES` records remain open alongside the supported open states `DRAFT` and `PENDING`. After rejection, an eligible owner can create a new draft linked to the rejected application. Any previous approval blocks ordinary reapplication.
 
 On the current-status API, `canCreateDraft` reports business eligibility. `checklistAvailable` independently reports an active checklist with at least one item. Eligible owners can receive HTTP 503 on creation if no usable active checklist is available.
 
-**Milestone 5 · B1–B6.** With storage enabled, the [owner APIs](docs/architecture/private-business-pdfs.md#owner-document-api) support draft-only PDF uploads and replacements, document history, operation status and private downloads of active, undeleted documents. The backend enforces a 5 MiB file limit, preserves [replacement history](docs/database/database-design.md#v14-managed-documents) and reconciles uncertain uploads without automatically resending them.
+**Documents · B1–B6.** With storage enabled, the [owner APIs](docs/architecture/private-business-pdfs.md#owner-document-api) validate unencrypted PDFs up to 5 MiB and allow upload and replacement only on drafts. Owners can view history, poll operations and download active, undeleted originals through the backend. Recovery checks uncertain uploads without automatically resending them. Unresolved operations can block submission.
+
+**Submission and review · B7.1–B7.3**
+
+1. Submission checks required evidence and unfinished uploads. The server seals the first submission and its exact active evidence membership, including any optional certificate, then moves the application to `PENDING`.
+2. Active administrators can list pending submissions, inspect application details and download private submitted evidence. The backend rechecks access after retrieval and audits evidence access.
+3. An active administrator can approve or reject the exact finalized submission. The immutable decision, application transition and audit event commit together. Owner-visible remarks are optional for approval and mandatory for rejection.
+
+**Owner reads.** Current status and history include decision summaries with submission attribution where known. Each request uses a read-only PostgreSQL `REPEATABLE_READ` transaction so a concurrent decision cannot mix earlier flags or application state with later decision data. A fresh request sees a decision committed before its snapshot.
+
+**Scope.** B7.4 requests for changes, same-application correction and resubmission, Checklist V2 and conditional GST or Udyam declarations remain deferred.
 
 ## Other product decisions and limits
 
 - **Implemented integration.** YouTube is the only enabled MVP social provider. Preserve its OAuth flow and tests. [Social accounts](docs/api/social-accounts.md) explains listing and local disconnect. Instagram integration is deferred.
-- **Unimplemented workflows.** Campaigns, applications, negotiations, collaboration management, deliverables, reviews and payments have schema foundations. Their business workflows and the frontend remain unimplemented.
+- **Unimplemented marketplace workflows.** Campaigns, campaign applications, negotiations, collaboration management, deliverable reviews and payments have schema foundations. Their business workflows remain unimplemented.
 - **Approved marketplace rules.** Offers and counteroffers must create immutable versions. Confirmation requires both parties to accept the same final version. Campaign budgets must have a hard cap.
 - **Deferred work.** Platform fees remain inactive for the MVP. Future accounting must support configurable, versioned fee policies, gross amounts, fees, creator net amounts, refunds and adjustments. OCR, AI verification and automated registry checks are outside the initial MVP.
 
