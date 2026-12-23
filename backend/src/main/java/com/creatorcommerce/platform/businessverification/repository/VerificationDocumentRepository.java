@@ -13,6 +13,9 @@ import java.util.UUID;
 
 public interface VerificationDocumentRepository extends JpaRepository<VerificationDocument, UUID> {
 
+    List<VerificationDocument> findAllByVerificationApplicationIdAndDocumentStatusAndAssetDeletedAtIsNull(
+            UUID applicationId, VerificationDocumentStatus status);
+
     List<VerificationDocument> findAllByVerificationApplicationIdOrderByUploadedAtDescIdDesc(UUID applicationId);
 
     Optional<VerificationDocument> findByIdAndVerificationApplicationIdAndDocumentStatusAndAssetDeletedAtIsNull(

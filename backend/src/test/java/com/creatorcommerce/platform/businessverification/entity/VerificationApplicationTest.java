@@ -41,6 +41,23 @@ class VerificationApplicationTest {
     }
 
     @Test
+    void submitOncePreservesOwnerAndChecklist() {
+        var app = draft(null);
+        var now = java.time.Instant.now();
+        app.submit(now);
+        assertEquals(VerificationApplicationStatus.PENDING, app.getStatus());
+        assertEquals(now, app.getSubmittedAt().toInstant());
+        assertNull(app.getReviewedAt());
+        assertSame(owner, app.getUser());
+        assertSame(checklist, app.getChecklistVersion());
+        for (var state : VerificationApplicationStatus.values()) {
+            if (state != VerificationApplicationStatus.DRAFT) {
+                assertThrows(IllegalStateException.class, () -> previous(state).submit(now));
+            }
+        }
+    }
+
+    @Test
     void initialDraftHasNoSubmissionOrReview() {
         VerificationApplication created = draft(null);
         assertEquals(VerificationAccountType.BUSINESS, created.getAccountType());

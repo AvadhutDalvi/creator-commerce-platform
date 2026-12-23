@@ -10,7 +10,7 @@ import java.util.Set;
 import java.util.UUID;
 
 record DocumentUploadRequest(UUID applicationId, String type, UUID key, UUID predecessor) {
-    private static final Set<String> TYPES = Set.of("BUSINESS_CERTIFICATE", "GST_CERTIFICATE", "UDYAM_CERTIFICATE");
+    static final Set<String> TYPES = Set.of("BUSINESS_CERTIFICATE", "GST_CERTIFICATE", "UDYAM_CERTIFICATE");
 
     DocumentUploadRequest {
         if (applicationId == null || key == null || type == null || !TYPES.contains(type)) {

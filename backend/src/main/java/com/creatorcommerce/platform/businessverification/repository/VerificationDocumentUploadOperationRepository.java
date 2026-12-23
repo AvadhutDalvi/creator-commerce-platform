@@ -15,6 +15,8 @@ public interface VerificationDocumentUploadOperationRepository
 
     Optional<VerificationDocumentUploadOperation> findByIdAndVerificationApplicationId(UUID id, UUID applicationId);
 
+    boolean existsByVerificationApplicationIdAndCompletedAtIsNull(UUID applicationId);
+
     boolean existsByVerificationApplicationIdAndDocumentTypeAndCompletedAtIsNull(UUID applicationId, String type);
 
     @Query("select o.verificationApplication.id from VerificationDocumentUploadOperation o where o.id = :id")

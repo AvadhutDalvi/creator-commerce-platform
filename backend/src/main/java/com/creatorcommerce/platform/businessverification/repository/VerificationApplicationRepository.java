@@ -13,6 +13,8 @@ import java.util.UUID;
 
 public interface VerificationApplicationRepository extends JpaRepository<VerificationApplication, UUID> {
 
+    boolean existsByUserIdAndStatus(UUID userId, VerificationApplicationStatus status);
+
     @EntityGraph(attributePaths = "checklistVersion")
     Optional<VerificationApplication> findByBusinessProfileIdAndAccountTypeAndStatusIn(
             UUID businessProfileId,

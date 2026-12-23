@@ -10,6 +10,7 @@ import com.creatorcommerce.platform.businessverification.enums.ChecklistVersionS
 import com.creatorcommerce.platform.businessverification.enums.VerificationAccountType;
 import com.creatorcommerce.platform.businessverification.enums.VerificationApplicationStatus;
 import com.creatorcommerce.platform.businessverification.exception.ActiveChecklistNotConfiguredException;
+import com.creatorcommerce.platform.businessverification.service.BusinessVerificationSubmissionService;
 import com.creatorcommerce.platform.businessverification.service.BusinessVerificationDraftService;
 import com.creatorcommerce.platform.businessverification.service.BusinessVerificationHistoryService;
 import com.creatorcommerce.platform.businessverification.service.BusinessVerificationQueryService;
@@ -44,7 +45,8 @@ class BusinessVerificationControllerTest {
         queryService = mock(BusinessVerificationQueryService.class);
         historyService = mock(BusinessVerificationHistoryService.class);
         requirementsService = mock(BusinessVerificationRequirementsService.class);
-        controller = new BusinessVerificationController(draftService, queryService, historyService, requirementsService);
+        controller = new BusinessVerificationController(draftService, queryService, historyService, requirementsService,
+                mock(BusinessVerificationSubmissionService.class));
     }
 
     @Test
@@ -124,12 +126,13 @@ class BusinessVerificationControllerTest {
     }
 
     @Test
-    void allEndpointsRequireBusinessOwnerRole() throws NoSuchMethodException {
-        for (String methodName : List.of("createDraft", "getCurrentStatus", "getApplicationHistory", "getRequirements")) {
-            PreAuthorize preAuthorize = BusinessVerificationController.class
-                    .getMethod(methodName)
-                    .getAnnotation(PreAuthorize.class);
-            assertNotNull(preAuthorize, methodName + " must declare @PreAuthorize");
+    void allEndpointsRequireBusinessOwnerRole() {
+        for (var method : BusinessVerificationController.class.getDeclaredMethods()) {
+            if (!java.lang.reflect.Modifier.isPublic(method.getModifiers())) {
+                continue;
+            }
+            PreAuthorize preAuthorize = method.getAnnotation(PreAuthorize.class);
+            assertNotNull(preAuthorize, method.getName() + " must declare @PreAuthorize");
             assertEquals("hasRole('BUSINESS_OWNER')", preAuthorize.value());
         }
     }

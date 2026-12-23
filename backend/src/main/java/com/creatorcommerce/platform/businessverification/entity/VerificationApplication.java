@@ -7,7 +7,9 @@ import com.creatorcommerce.platform.businessverification.enums.VerificationAppli
 import com.creatorcommerce.platform.identity.entity.User;
 import jakarta.persistence.*;
 
+import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -131,6 +133,16 @@ public class VerificationApplication {
     @PreUpdate
     protected void onUpdate() {
         updatedAt = OffsetDateTime.now();
+    }
+
+    public void submit(Instant timestamp) {
+        requireModifiableDraft();
+        if (accountType != VerificationAccountType.BUSINESS || checklistVersion == null
+                || submittedAt != null || reviewedAt != null) {
+            throw new IllegalStateException("Invalid business draft");
+        }
+        submittedAt = Objects.requireNonNull(timestamp).atOffset(ZoneOffset.UTC);
+        status = VerificationApplicationStatus.PENDING;
     }
 
     public boolean isModifiableDraft() {

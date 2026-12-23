@@ -90,6 +90,45 @@ class BusinessVerificationRequestSecurityIntegrationTest {
     }
 
     @Test
+    void submitRequiresCurrentOwnerAndEmptyRequest() throws Exception {
+        var owner = createUser(UserRole.BUSINESS_OWNER, true);
+        var profile = createBusinessProfile(owner, "Submission");
+        var other = createUser(UserRole.BUSINESS_OWNER, true);
+        createBusinessProfile(other, "Other");
+        var app = jdbc.queryForObject("""
+                INSERT INTO verification_applications(user_id, business_profile_id, account_type, status)
+                VALUES (?, ?, 'BUSINESS', 'DRAFT') RETURNING id
+                """, UUID.class, owner.getId(), profile.getId());
+        String url = "/api/business/verification/applications/" + app + "/submit";
+        assertEquals(401, mockMvc.perform(post(url)).andReturn().getResponse().getStatus());
+        assertEquals(401, mockMvc.perform(post(url).header("Authorization", "Bearer invalid"))
+                .andReturn().getResponse().getStatus());
+        for (var role : List.of(UserRole.CREATOR, UserRole.ADMIN)) {
+            assertEquals(403, mockMvc.perform(post(url).header("Authorization",
+                    "Bearer " + jwtService.generateToken(createUser(role, true)))).andReturn().getResponse().getStatus());
+        }
+        assertEquals(404, mockMvc.perform(post(url).header("Authorization", "Bearer " + jwtService.generateToken(other)))
+                .andReturn().getResponse().getStatus());
+        String auth = "Bearer " + jwtService.generateToken(owner);
+        assertEquals(404, mockMvc.perform(post(url.replace(app.toString(), UUID.randomUUID().toString()))
+                .header("Authorization", auth)).andReturn().getResponse().getStatus());
+        assertEquals(400, mockMvc.perform(post(url.replace(app.toString(), "invalid"))
+                .header("Authorization", auth)).andReturn().getResponse().getStatus());
+        assertEquals(400, mockMvc.perform(post(url).header("Authorization", auth)
+                .contentType("application/json").content("{\"documentIds\":[]}")).andReturn().getResponse().getStatus());
+        var invalid = mockMvc.perform(post(url).header("Authorization", auth)).andReturn().getResponse();
+        assertEquals(409, invalid.getStatus());
+        assertSafeErrorBody(invalid.getContentAsString());
+        owner.setActive(false);
+        userRepository.saveAndFlush(owner);
+        assertEquals(403, mockMvc.perform(post(url).header("Authorization", auth)).andReturn().getResponse().getStatus());
+        owner.setActive(true);
+        owner.setRole(UserRole.CREATOR);
+        userRepository.saveAndFlush(owner);
+        assertEquals(403, mockMvc.perform(post(url).header("Authorization", auth)).andReturn().getResponse().getStatus());
+    }
+
+    @Test
     void unauthenticatedAndInvalidJwtRequestsReturn401() throws Exception {
         assertEquals(401, mockMvc.perform(post("/api/business/verification/applications"))
                 .andReturn().getResponse().getStatus());

@@ -212,7 +212,7 @@ class VerificationDocumentHttpTest {
     @Test
     void roundTripAndReplacement() throws Exception {
         flyway.validate();
-        assertEquals(14, flyway.info().applied().length);
+        assertEquals(15, flyway.info().applied().length);
         var result = create();
         String doc = result.get("documentId").asString();
         var op = operations.findByVerificationApplicationIdAndIdempotencyKey(app.getId(), UUID.fromString(key)).orElseThrow();
