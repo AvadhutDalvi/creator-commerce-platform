@@ -9,13 +9,13 @@ Creator Commerce Platform aims to simplify influencer marketing by providing a c
 
 The platform focuses on structured campaign management, transparent negotiations, secure authentication, and reliable collaboration workflows.
 
-## Core Features (MVP)
+## Planned MVP scope
 
 - User registration and authentication
 - Role-based access for creators, businesses, and administrators
 - Creator profiles and portfolios
 - Business profiles and verification
-- Campaign creation and management
+- [Campaign creation and draft management](docs/api/campaigns.md) (owner backend accepted)
 - Creator campaign discovery and applications
 - Offer and counteroffer negotiation
 - Collaboration confirmation and budget enforcement
@@ -75,9 +75,7 @@ creator-commerce-platform/
 
 ## Development Status
 
-**Current Stage:** Repository and project foundation setup.
-
-The MVP will be developed incrementally, with features implemented, tested, and integrated through dedicated Git branches.
+The owner accepted C1 campaign drafts and C1-R1 hardening for MVP backend development. Campaign publication, creator applications and frontend integration remain pending. See [development status](docs/development-status.md) for implemented features, verification evidence and the roadmap. Staging and production deployment require separate approval.
 
 ## Development Workflow
 

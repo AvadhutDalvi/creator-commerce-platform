@@ -5,7 +5,7 @@
 > **Persistence:** Spring Data JPA / Hibernate  
 > **Schema management:** Flyway  
 > **Primary key strategy:** UUID  
-> **Last updated:** 1 November 2026
+> **Original design draft** — 1 November 2026. Section 7.1 reflects the accepted C1 campaign schema through V17.
 
 ---
 
@@ -316,7 +316,7 @@ Stores administrator decisions. Each review decision is preserved as a separate 
 
 ### 7.1 `campaigns`
 
-Stores campaigns created by business owners.
+Stores campaigns created by business owners. [C1](../api/campaigns.md) implements complete drafts and owner reads. The submission, publication, application and commitment rules below describe future workflows.
 
 | Column | PostgreSQL type | Rules / purpose |
 |---|---|---|
@@ -324,7 +324,9 @@ Stores campaigns created by business owners.
 | `business_profile_id` | UUID | NOT NULL; FK to `business_profiles.id` |
 | `title` | VARCHAR(200) | NOT NULL |
 | `description` | TEXT | NOT NULL |
-| `category` | VARCHAR(100) | NOT NULL |
+| `category` | VARCHAR(100) | NOT NULL, retained legacy label |
+| `category_id` | UUID | NOT NULL, authoritative FK to `categories.id` |
+| `version` | BIGINT | NOT NULL DEFAULT 0, JPA optimistic version |
 | `budget_minor` | BIGINT | NOT NULL; positive total campaign budget in minor units |
 | `currency` | CHAR(3) | NOT NULL; ISO currency code |
 | `max_creators` | INTEGER | NOT NULL; positive |
@@ -351,6 +353,21 @@ Stores campaigns created by business owners.
 - CHECK `end_date >= start_date`.
 - Index on `(status, created_at DESC)` for campaign discovery/moderation.
 - Index on `business_profile_id`.
+
+**V17 migration and historical compatibility**
+
+[V17__add_campaign_category_and_version.sql](../../backend/src/main/resources/db/migration/V17__add_campaign_category_and_version.sql) extends the V3 table in place. V1–V16 remain unchanged.
+
+- The backfill trims surrounding whitespace and lowercases the legacy label and each category name and slug. It accepts exactly one distinct matching category ID, including an inactive historical category. A name and slug matching the same ID count once.
+- An unmatched or ambiguous label raises an exception and rolls back the migration. Review and explicitly correct the conflict before retrying. V17 creates no fallback category. After successful matching it enforces `NOT NULL` and `fk_campaigns_category` on `category_id`.
+- Historical text, campaign IDs, owners, amounts, dates, statuses, timestamps and application and collaboration links survive the upgrade. New campaigns and category changes store the canonical slug in `category`. Editing other fields preserves the original text. The active-category, INR, budget and capacity limits apply to draft writes without imposing retrospective limits on historical rows.
+- Existing versions start at zero. `chk_campaigns_version_nonnegative` enforces `version >= 0`. The `trg_campaign_owner` trigger calls `prevent_campaign_reassignment()` before updates of `business_profile_id` when the value changes. The V4 collaboration ownership guard remains in place.
+- `idx_campaigns_owner_created` covers `(business_profile_id, created_at DESC, id DESC)` for owner pagination.
+
+**Deferred deployment concern · C1-03.** V17 takes `ACCESS EXCLUSIVE` on `campaigns` before `SHARE ROW EXCLUSIVE` on `categories` to stabilize the backfill. Campaign reads and writes can wait while V17 waits for catalog writers. Review lock order and rehearse at representative volume before deployment. Disposable upgrade tests do not establish deployment status.
+
+**Future submission and publication rules**
+
 - Only verified/eligible businesses may submit campaigns for review, according to the verification policy.
 - Every campaign must receive administrator approval before it becomes `PUBLISHED`.
 - Only `PUBLISHED` campaigns accept new applications.
@@ -359,13 +376,15 @@ Stores campaigns created by business owners.
 - Campaign budget means total confirmed commitments, not only payments already captured.
 - Cancellation must update the collaboration status and release capacity in the same transaction.
 
-Campaign capacity calculation
+**Future campaign capacity calculation**
+
 - CONFIRMED, IN_PROGRESS, and COMPLETED collaborations count towards the campaign's committed budget and creator limit.
 - CANCELLED collaborations do not count towards either limit.
 - The committed amount is taken from the mutually accepted offer version.
 - When a collaboration is cancelled, its committed budget and creator slot are released.
 - Cancellation and capacity release must happen in the same database transaction.
 - New confirmations must check both limits atomically to prevent overbooking.
+
 ### 7.2 `applications`
 
 Stores creator applications to campaigns.
@@ -863,6 +882,7 @@ The following summarizes the main foreign-key relationships. The visual ER diagr
 | `verification_applications` | `verification_decisions` | One-to-many |
 | `users` | `verification_decisions` | One-to-many as reviewer |
 | `business_profiles` | `campaigns` | One-to-many |
+| `categories` | `campaigns` | One-to-many through `campaigns.category_id` |
 | `campaigns` | `applications` | One-to-many |
 | `creator_profiles` | `applications` | One-to-many |
 | `applications` | `collaborations` | One-to-zero-or-one |
