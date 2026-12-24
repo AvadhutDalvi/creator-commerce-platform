@@ -1,6 +1,8 @@
 package com.creatorcommerce.platform.campaign.controller;
 
 import com.creatorcommerce.platform.campaign.service.CampaignDraftService;
+import com.creatorcommerce.platform.campaign.service.CampaignPublicationService;
+import com.creatorcommerce.platform.campaign.dto.PublishCampaignRequest;
 import com.creatorcommerce.platform.campaign.service.CampaignQueryService;
 import com.creatorcommerce.platform.common.exception.GlobalExceptionHandler;
 import jakarta.servlet.http.HttpServletRequest;
@@ -24,8 +26,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 class BusinessCampaignControllerTest {
     private final CampaignDraftService writes = mock(CampaignDraftService.class);
+    private final CampaignPublicationService publications = mock(CampaignPublicationService.class);
     private final MockMvc mvc = MockMvcBuilders.standaloneSetup(
-            new BusinessCampaignController(writes, mock(CampaignQueryService.class)))
+            new BusinessCampaignController(writes, mock(CampaignQueryService.class), publications))
             .setControllerAdvice(new GlobalExceptionHandler()).build();
     private static final String ROOT = "/api/business/campaigns";
     private static final String ITEM = ROOT + "/" + UUID.randomUUID();
@@ -84,7 +87,7 @@ class BusinessCampaignControllerTest {
 
     @Test
     void rejectsDeclaredOverflowBeforeReadingAndBoundsUnknownOrUnderstatedLength() throws Exception {
-        var controller = new BusinessCampaignController(writes, mock(CampaignQueryService.class));
+        var controller = new BusinessCampaignController(writes, mock(CampaignQueryService.class), publications);
         var request = mock(HttpServletRequest.class);
         when(request.getContentLengthLong()).thenReturn(65537L, -1L, 5L);
         var declared = assertThrows(RuntimeException.class, () -> controller.create(request));
@@ -99,6 +102,45 @@ class BusinessCampaignControllerTest {
             assertEquals(65537, 100000 - bytes.available());
         }
         verifyNoInteractions(writes);
+    }
+
+    @Test
+    void strictPublicationBodyAndPath() throws Exception {
+        for (String value : List.of("-1", "1.0", "2.5", "1e0", "\"0\"", "true", "null", "[]", "{}", "9223372036854775808")) {
+            rejectPublication(ITEM, "{\"version\":" + value + "}");
+        }
+        for (String body : List.of("", "{", "null", "[]", "{}", "{\"owner\":0}", "{\"version\":0} {}",
+                "{\"version\":0,\"version\":1}", "{\"version\":0,\"verified\":true}")) {
+            rejectPublication(ITEM, body);
+        }
+        rejectPublication(ROOT + "/1-1-1-1-1", "{\"version\":0}");
+        verifyNoInteractions(publications);
+        mvc.perform(post(ITEM + "/publish").contentType("application/json").content("{\"version\":9223372036854775807}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.message").value("Campaign published"));
+        verify(publications).publish(UUID.fromString(ITEM.substring(ROOT.length() + 1)), new PublishCampaignRequest(Long.MAX_VALUE));
+    }
+
+    private void rejectPublication(String path, String body) throws Exception {
+        mvc.perform(post(path + "/publish").contentType("application/json").content(body))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.success").value(false));
+    }
+
+    @Test
+    void publicationBoundsBeforePathAndParsing() throws Exception {
+        var controller = new BusinessCampaignController(writes, mock(CampaignQueryService.class), publications);
+        var request = mock(HttpServletRequest.class);
+        when(request.getContentLengthLong()).thenReturn(65537L, -1L, 5L);
+        var overflow = assertThrows(RuntimeException.class, () -> controller.publish("bad", request));
+        verify(request, never()).getInputStream();
+        for (int i = 0; i < 2; i++) {
+            var bytes = new ByteArrayInputStream(new byte[100000]);
+            when(request.getInputStream()).thenReturn(new DelegatingServletInputStream(bytes));
+            assertThrows(overflow.getClass(), () -> controller.publish("bad", request));
+            assertEquals(65537, 100000 - bytes.available());
+        }
+        mvc.perform(post(ROOT + "/bad/publish").contentType("application/json").content(new byte[65537]))
+                .andExpect(status().isPayloadTooLarge());
+        verifyNoInteractions(publications);
     }
 
     private void reject(String input) throws Exception {

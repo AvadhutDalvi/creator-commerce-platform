@@ -1,6 +1,6 @@
 # Business Campaigns API
 
-The [accepted C1 backend](../development-status.md#campaigns-and-roadmap) lets an active business owner prepare multiple complete drafts and read all owned campaigns. Draft management requires a business profile and does not require completed Business Verification. Submission and publication are outside C1. Their eligibility rules are separate.
+The [accepted campaign backend](../development-status.md#campaigns-and-roadmap) supports draft management and owner reads (C1 and C1-R1) and direct publication (C2). Administrators approve Business Verification applications. Individual campaigns do not require administrator approval.
 
 Send `Authorization: Bearer <JWT>` on every request. The server requires the `BUSINESS_OWNER` role, reloads the account and derives the business profile from the authenticated user. Ownership is immutable.
 
@@ -10,12 +10,30 @@ Send `Authorization: Bearer <JWT>` on every request. The server requires the `BU
 | GET | `/api/business/campaigns` | 200 | Page of owned campaign summaries |
 | GET | `/api/business/campaigns/{campaignId}` | 200 | Owned campaign detail |
 | PUT | `/api/business/campaigns/{campaignId}` | 200 | Updated draft detail |
+| POST | `/api/business/campaigns/{campaignId}/publish` | 200 | Published campaign detail |
 
 Use a campaign UUID for `{campaignId}`. Both GET operations include all persisted statuses, even when a category has since become inactive. Only `DRAFT` is editable. See the [persisted statuses and V17 schema](../database/database-design.md#71-campaigns).
 
+## Eligibility
+
+The following rules assume an authenticated owner with a business profile. Ownership, campaign state, category, content and applicable version checks still apply. The first four rows assume no earlier business approval.
+
+| Business condition | Create or edit draft | Publish |
+| --- | --- | --- |
+| Verification not started | Allowed | Denied |
+| Verification draft | Allowed | Denied |
+| Pending or historical `NEEDS_CHANGES` | Allowed | Denied |
+| Rejected without prior approval | Allowed | Denied |
+| Any approved business application | Allowed | Allowed |
+| Inactive or demoted account | Denied | Denied |
+
+Publication requires a persisted active `BUSINESS_OWNER` and at least one committed `APPROVED` application of type `BUSINESS` for the authenticated owner's profile. Historical approvals count even without a managed submission or a currently active checklist. A later non-approved record does not cancel eligibility. Creator approvals and other businesses' approvals do not qualify.
+
+An uncommitted approval is invisible to the eligibility query. If approval commits after a negative check, the request remains denied and a fresh request can succeed. Future revocation or suspension would require reassessing synchronization of this check.
+
 ## Create or replace a draft
 
-Send `Content-Type: application/json`. POST requires all eight editable fields. PUT replaces the complete form and requires a ninth field, `version`, in the same JSON object.
+Send `Content-Type: application/json`. Draft creation requires all eight editable fields. PUT replaces the complete form and requires a ninth field, `version`, in the same JSON object.
 
 | Field | Required value |
 | --- | --- |
@@ -26,7 +44,7 @@ Send `Content-Type: application/json`. POST requires all eight editable fields. 
 | `currency` | Exactly `INR` |
 | `maxCreators` | Integer from 1 through 100 |
 | `startDate`, `endDate` | Valid ISO dates (`YYYY-MM-DD`). End must be on or after start. Same-day campaigns and past dates are permitted for drafts. |
-| `version` | PUT only. Nonnegative signed 64-bit integer matching the current campaign version |
+| `version` | Required for PUT and publication, omitted on creation. Nonnegative signed 64-bit integer matching the current campaign version |
 
 Use JSON integer literals. Numeric strings, decimals, scientific notation and overflow are rejected. The parser rejects missing, unknown or duplicate fields, malformed JSON and trailing JSON values. Omit server-controlled fields such as IDs, ownership, status, moderation and timestamps. A category that became inactive must be replaced with an active selection before saving.
 
@@ -47,7 +65,7 @@ Substitute an active category ID from the target catalog for the illustrative UU
 }
 ```
 
-The server creates a `DRAFT` with version `0` and `publishedAt` set to null. POST has no idempotency guarantee. After an uncertain response, check the owner's list before retrying because another POST can create a separate draft.
+The server creates a `DRAFT` with version `0` and `publishedAt` set to null. Draft creation has no idempotency guarantee. After an uncertain response, check the owner's list before retrying because another create request can produce a separate draft.
 
 ### PUT example
 
@@ -69,6 +87,61 @@ Send the last observed version for the campaign in the URL. This example changes
 
 A material edit increments the version. An unchanged valid PUT with the current version returns 200 and preserves both `version` and `updatedAt`. On a stale edit, retrieve the latest detail and reconcile the changes before resubmitting.
 
+## Publish a campaign
+
+```http
+POST /api/business/campaigns/{campaignId}/publish
+Authorization: Bearer <JWT>
+Content-Type: application/json
+```
+
+```json
+{
+  "version": 0
+}
+```
+
+Send exactly one field, `version`, matching the last observed version. It must be a nonnegative JSON integer representable as a Java `long`. Missing, null, negative, fractional, scientific-notation, string, boolean, array, object and overflowing values are rejected. Duplicate, unknown or extra keys, empty bodies, malformed JSON and trailing content are rejected. The URL supplies the campaign UUID. The backend derives identity from authentication, loads the saved campaign and controls status and time.
+
+**Publication checks.** The service revalidates the locked campaign against the [complete draft field rules](#create-or-replace-a-draft), including valid Unicode, an active category, INR budget, creator capacity and date ordering. Text that would change when trimmed and historical values outside the rules return 400 without silent correction. Correct editable fields using the complete draft PUT, then publish with the returned version. Valid legacy category text is preserved.
+
+The start date must be today or later in `Asia/Kolkata`. Past dates remain valid for drafts. The server samples one UTC instant at microsecond precision after acquiring the relevant locks. Same-day campaigns are valid. A future start date **publishes immediately** and leaves the work dates unchanged.
+
+**Example success.** HTTP 200 returns the existing `ApiResponse<CampaignResponse>`. This example publishes the original version-zero draft without the illustrative PUT.
+
+```json
+{
+  "success": true,
+  "message": "Campaign published",
+  "data": {
+    "id": "2d326421-54bc-454d-8b17-e611b944c389",
+    "title": "Product launch",
+    "description": "Create a product demonstration video.",
+    "category": {
+      "id": "8c46f18d-dfc6-4383-b290-b930b55666c5",
+      "name": "Technology",
+      "slug": "technology",
+      "active": true
+    },
+    "budgetMinor": 5000000,
+    "currency": "INR",
+    "maxCreators": 5,
+    "startDate": "2027-02-01",
+    "endDate": "2027-02-28",
+    "status": "PUBLISHED",
+    "version": 1,
+    "createdAt": "2027-01-30T10:00:00Z",
+    "updatedAt": "2027-01-31T18:30:00.123500Z",
+    "publishedAt": "2027-01-31T18:30:00.123456Z"
+  },
+  "timestamp": "2027-01-31T18:30:00.124Z"
+}
+```
+
+The only publication transition is `DRAFT` → `PUBLISHED`. Success sets `publishedAt` and increments the version exactly once. The existing update callback sets `updatedAt` independently. The timestamps may differ. Content, creation time and ownership remain unchanged. Owner GETs still work and PUT is prohibited. Historical `SUBMITTED_FOR_REVIEW`, `NEEDS_CHANGES`, `PAUSED` and `CLOSED` remain readable without corresponding C2 transitions.
+
+Repeated publication returns 409 even with the latest version. After an uncertain response, check owner detail before retrying. A draft with a non-null `publishedAt` also conflicts. `Long.MAX_VALUE` (9223372036854775807) is valid input, but a campaign already at that version returns 409 because it cannot increment again.
+
 ## Responses and pagination
 
 The `ApiResponse` envelope has `success` (boolean), `message` (string), `data` (operation result or null on error) and `timestamp` (instant).
@@ -80,21 +153,24 @@ The `ApiResponse` envelope has `success` (boolean), `message` (string), `data` (
 
 | HTTP | Meaning |
 | --- | --- |
-| 400 | Empty, malformed or invalid JSON, invalid UUID or pagination, invalid field values, or unknown or inactive category on a write |
+| 400 | Empty, malformed or invalid JSON, invalid UUID or pagination, invalid version representation, invalid saved fields or past start at publication, or unknown or inactive category on a write |
 | 401 | Missing or invalid authentication |
-| 403 | Wrong role, missing persisted account, inactive account or persisted role no longer eligible |
+| 403 | Wrong role, missing persisted account, inactive account or ineligible persisted role, or publication without approved Business Verification |
 | 404 | Missing business profile, missing campaign or campaign owned by another business |
-| 409 | PUT targets a non-draft, supplies a stale version or encounters an optimistic locking conflict |
-| 413 | Campaign POST or PUT exceeds 65,536 body bytes |
+| 409 | Non-draft update or publication, stale version, optimistic conflict, repeated publication, inconsistent publication timestamp or exhausted publication version |
+| 413 | Request body exceeds 65,536 bytes on creation, update or publication |
 | 415 | Unsupported request media type for POST or PUT |
 | 500 | Unexpected internal failure with a sanitized message |
 
 ## Request handling and transactions
 
-The [campaign module](../../backend/src/main/java/com/creatorcommerce/platform/campaign/) runs inside the Spring Boot modular monolith. JWT authentication and role authorization precede the controller's body read. For campaign POST and PUT only, `BusinessCampaignController` rejects a declared length over **65,536 bytes** before opening the stream. It independently reads at most **65,537 bytes** to detect overflow, including unknown-length and chunked bodies. Exactly 65,536 bytes are allowed. Overflow returns 413 in the API envelope before JSON parsing or mutation. This application limit leaves proxy limits, network buffering, connection draining, rate limiting and slow-client protection to infrastructure.
+The [campaign module](../../backend/src/main/java/com/creatorcommerce/platform/campaign/) runs inside the Spring Boot modular monolith. JWT authentication and role authorization precede the controller's body read. For draft creation, replacement and publication, `BusinessCampaignController` rejects a declared length over **65,536 bytes** before opening the stream. It independently reads at most **65,537 bytes** to detect overflow, including unknown-length and chunked bodies. Exactly 65,536 bytes are allowed. Overflow returns 413 in the API envelope before JSON parsing or mutation. This application limit leaves proxy limits, network buffering, connection draining, rate limiting and slow-client protection to infrastructure.
 
-The create and update request DTOs parse and validate the complete body before the write transaction. `CampaignActorResolver` checks the principal UUID and authority, reloads the active business owner through the identity module and resolves the associated business profile. `CampaignRepository` scopes reads and write locks to that profile. `CampaignMapper` builds detail and summary DTOs within the transaction.
+The create, update and publication request DTOs parse and validate the complete body before the write transaction. `CampaignActorResolver` checks the principal UUID and authority, reloads the active business owner through the identity module and resolves the associated business profile. `CampaignRepository` scopes reads and write locks to that profile. `CampaignMapper` builds detail and summary DTOs within the transaction.
 
 1. **Create.** `CampaignDraftService` resolves the owner, refreshes the account and profile under shared locks and rechecks their eligibility and relationship. It locks and refreshes the selected category from the shared catalog and checks activity. The `Campaign` entity sets `DRAFT`. The service saves, flushes and maps the result.
 2. **Update.** After resolving the owner, the service write-locks and refreshes the owned campaign first. It then refreshes the account and profile under shared locks, revalidates ownership, checks `DRAFT` and compares the expected version. Only then does it lock and validate the selected active category. The entity replaces editable fields under JPA `@Version` protection. The service flushes before mapping the result.
 3. **Read.** `CampaignQueryService` opens a read-only PostgreSQL `REPEATABLE_READ` transaction for each detail or list request. Actor, profile, campaign and category reads share one snapshot, including page content and count. A GET already in progress can return the coherent earlier state after concurrent account revocation. A subsequent request checks eligibility again.
+4. **Publish.** After bounded parsing of `PublishCampaignRequest`, `CampaignPublicationService` uses an ordinary read-write transaction (verified with PostgreSQL `READ COMMITTED`). It resolves the owner, write-locks and refreshes the owned campaign, refreshes the account and profile under shared locks and rechecks ownership. It queries approval without locking verification rows. An unverified owner gets 404 for a foreign campaign and 403 for their own. Draft state, publication timestamp, expected version and increment capacity are checked before content.
+
+   **Publication commit.** `CampaignCategoryGuard` takes a compatible shared lock, refreshes the category and checks activity. The service validates saved fields before `CampaignPublicationTime` evaluates the India date. `Campaign.publish` performs the transition. Hibernate flushes the campaign, then `CampaignPublicationAudit` writes the [mandatory V7 event](../database/database-design.md#112-audit_events). The service maps the detail before commit. An audit failure rolls back publication.

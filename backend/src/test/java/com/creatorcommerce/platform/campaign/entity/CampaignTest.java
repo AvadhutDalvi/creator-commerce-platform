@@ -6,6 +6,9 @@ import com.creatorcommerce.platform.campaign.enums.CampaignStatus;
 import com.creatorcommerce.platform.category.entity.Category;
 import org.junit.jupiter.api.Test;
 
+import com.creatorcommerce.platform.common.exception.ResourceConflictException;
+import org.springframework.test.util.ReflectionTestUtils;
+import java.time.OffsetDateTime;
 import java.time.LocalDate;
 import java.util.UUID;
 
@@ -33,6 +36,26 @@ class CampaignTest {
             assertThrows(IllegalArgumentException.class, () -> form("a", "b", value, 1));
         for (int count : new int[]{0, 101})
             assertThrows(IllegalArgumentException.class, () -> form("a", "b", 1, count));
+    }
+
+    @Test
+    void publicationRequiresTimestampAndIncrementableDraft() {
+        var category = mock(Category.class);
+        when(category.getId()).thenReturn(id);
+        when(category.isActive()).thenReturn(true);
+        var campaign = Campaign.createDraft(mock(BusinessProfile.class), category, form("A", "B", 1, 1));
+        var now = OffsetDateTime.parse("2026-01-01T00:00Z");
+        ReflectionTestUtils.setField(campaign, "version", Long.MAX_VALUE);
+        assertThrows(ResourceConflictException.class, () -> campaign.publish(Long.MAX_VALUE, now));
+        ReflectionTestUtils.setField(campaign, "version", 0L);
+        assertThrows(NullPointerException.class, () -> campaign.publish(0, null));
+        assertNull(campaign.getPublishedAt());
+        assertEquals(CampaignStatus.DRAFT, campaign.getStatus());
+        campaign.publish(0, now);
+        assertThrows(ResourceConflictException.class, () -> campaign.publish(0, now.plusDays(1)));
+        assertEquals(now, campaign.getPublishedAt());
+        assertEquals(CampaignStatus.PUBLISHED, campaign.getStatus());
+        assertEquals(0L, campaign.getVersion());
     }
 
     @Test

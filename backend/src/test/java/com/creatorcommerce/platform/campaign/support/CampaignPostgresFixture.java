@@ -21,6 +21,11 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
+import com.creatorcommerce.platform.businessverification.validation.PdfFixture;
+import java.security.MessageDigest;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.HexFormat;
 import java.util.Base64;
 import java.util.UUID;
 
@@ -115,6 +120,61 @@ public abstract class CampaignPostgresFixture {
 
     protected JsonNode read(String path) throws Exception {
         return data(mvc.perform(get(ROOT + path).header("Authorization", bearer)), 200);
+    }
+
+    protected String publicationForm() {
+        return form().replace("2001-01-01", LocalDate.now(ZoneId.of("Asia/Kolkata")).plusDays(1).toString());
+    }
+
+    protected UUID readyDraft() throws Exception {
+        return UUID.fromString(data(create(publicationForm()), 201).get("id").stringValue());
+    }
+
+    protected ResultActions publish(UUID id, long version) throws Exception {
+        return mvc.perform(post(ROOT + "/" + id + "/publish").header("Authorization", bearer)
+                .contentType("application/json").content("{\"version\":" + version + "}"));
+    }
+
+    protected int events(UUID id) {
+        return db.queryForObject("""
+                select count(*) from audit_events where action='CAMPAIGN_PUBLISHED' and entity_id=?
+                """, Integer.class, id);
+    }
+
+    protected void historical(String state) {
+        db.update("""
+                insert into verification_applications(user_id,business_profile_id,account_type,status,submitted_at,reviewed_at)
+                values (?,?,'BUSINESS',?,case when ?='DRAFT' then null else now() end,
+                        case when ? in ('APPROVED','REJECTED','NEEDS_CHANGES') then now() end)
+                """, owner.getId(), profile, state, state, state);
+    }
+
+    // Use real B7.1 submission and B7.3 decision endpoints with synthetic local evidence metadata.
+    protected String pendingDecisionPath() throws Exception {
+        UUID app = db.queryForObject("""
+                insert into verification_applications(user_id,business_profile_id,account_type,status,checklist_version_id)
+                select ?,?,'BUSINESS','DRAFT',id from verification_checklist_versions where status='ACTIVE' returning id
+                """, UUID.class, owner.getId(), profile);
+        byte[] pdf = PdfFixture.synthetic(null);
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(pdf));
+        for (String type : new String[]{"BUSINESS_CERTIFICATE", "GST_CERTIFICATE"}) {
+            db.update("""
+                    insert into verification_documents(verification_application_id,document_type,file_name,object_key,
+                        content_type,size_bytes,document_status,storage_provider,provider_asset_id,resource_type,
+                        delivery_type,content_sha256)
+                    values (?,?,'fixture.pdf',?,'application/pdf',?,'ACTIVE','CLOUDINARY',?,'image','authenticated',?)
+                    """, app, type, "private_" + UUID.randomUUID(), pdf.length, "asset_" + UUID.randomUUID(), digest);
+        }
+        mvc.perform(post("/api/business/verification/applications/" + app + "/submit").header("Authorization", bearer))
+                .andExpect(status().isOk());
+        UUID submission = db.queryForObject("select id from verification_submissions where verification_application_id=?",
+                UUID.class, app);
+        return "/api/admin/business-verification/applications/" + app + "/submissions/" + submission + "/decisions";
+    }
+
+    protected void approve(String path, String admin) throws Exception {
+        mvc.perform(post(path).header("Authorization", admin).contentType("application/json")
+                .content("{\"decision\":\"APPROVED\"}")).andExpect(status().isCreated());
     }
 
     protected UUID draft() throws Exception {

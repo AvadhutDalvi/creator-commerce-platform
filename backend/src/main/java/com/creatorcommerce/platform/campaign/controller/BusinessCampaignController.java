@@ -2,6 +2,7 @@ package com.creatorcommerce.platform.campaign.controller;
 
 import com.creatorcommerce.platform.campaign.dto.*;
 import com.creatorcommerce.platform.campaign.service.CampaignDraftService;
+import com.creatorcommerce.platform.campaign.service.CampaignPublicationService;
 import com.creatorcommerce.platform.campaign.service.CampaignQueryService;
 import com.creatorcommerce.platform.common.response.ApiResponse;
 import jakarta.persistence.OptimisticLockException;
@@ -21,8 +22,11 @@ public class BusinessCampaignController {
     private static final int MAX_BODY_BYTES = 65_536;
     private final CampaignDraftService drafts;
     private final CampaignQueryService queries;
+    private final CampaignPublicationService publications;
 
-    public BusinessCampaignController(CampaignDraftService drafts, CampaignQueryService queries) {
+    public BusinessCampaignController(CampaignDraftService drafts, CampaignQueryService queries,
+                                      CampaignPublicationService publications) {
+        this.publications = publications;
         this.drafts = drafts;
         this.queries = queries;
     }
@@ -39,6 +43,13 @@ public class BusinessCampaignController {
         byte[] body = readBody(request);
         return ApiResponse.success("Campaign draft updated",
                 drafts.update(CreateCampaignDraftRequest.uuid(campaignId), UpdateCampaignDraftRequest.parse(body)));
+    }
+
+    @PostMapping(value = "/{campaignId}/publish", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public ApiResponse<CampaignResponse> publish(@PathVariable String campaignId, HttpServletRequest request) {
+        byte[] body = readBody(request);
+        return ApiResponse.success("Campaign published",
+                publications.publish(CreateCampaignDraftRequest.uuid(campaignId), PublishCampaignRequest.parse(body)));
     }
 
     @GetMapping("/{campaignId}")

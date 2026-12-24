@@ -295,7 +295,7 @@ erDiagram
 
 ## 5. Campaigns and applications
 
-The [V17 campaign schema](database-design.md#71-campaigns) links each campaign to one business profile and one shared category. C1 implements [owner draft management](../api/campaigns.md). Creator applications remain schema-only.
+The [V17 campaign schema](database-design.md#71-campaigns) links each campaign to one business profile and one shared category. The [owner API](../api/campaigns.md) implements draft management and reads through C1 and C1-R1, then direct publication through C2. Creator applications remain schema-only.
 
 ```mermaid
 erDiagram
@@ -346,9 +346,11 @@ erDiagram
     CREATOR_PROFILES ||--o{ APPLICATIONS : submits
 ```
 
-**Current schema.** Ownership is immutable. `category_id` identifies the category, `category` retains historical text and `version` protects edits. Applications have a unique `(campaign_id, creator_profile_id)` pair.
+**Current schema.** Ownership is immutable. `category_id` identifies the category, `category` retains historical text and `version` protects draft edits and publication. Applications have a unique `(campaign_id, creator_profile_id)` pair.
 
-**Future workflows.** Publication requires administrator approval. Confirmed commitments must respect both budget and creator capacity. Cancellation must release both atomically.
+**Accepted C2 workflow.** Administrators approve Business Verification applications. Eligible owners with an approved business application publish directly from `DRAFT` to `PUBLISHED` without campaign review. Publication sets `published_at`, increments `version` once and writes a [V7 audit event](database-design.md#112-audit_events) atomically. The event references the campaign through generic `entity_type` and `entity_id` fields without a campaign foreign key. C2 leaves V1–V17 unchanged and adds no review or publication-history table, uniqueness constraint or migration.
+
+**Historical and future scope.** `SUBMITTED_FOR_REVIEW`, `NEEDS_CHANGES`, `PAUSED` and `CLOSED` remain readable without C2 transitions. Published editing, administrative moderation, reporting, pause, closure, deletion and republication are unsupported. Future commitments must respect both budget and creator capacity. Cancellation must release both atomically.
 
 ## 6. Collaborations and negotiations
 

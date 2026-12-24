@@ -14,6 +14,14 @@ import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import com.creatorcommerce.platform.campaign.service.CampaignPublicationTime;
+import com.creatorcommerce.platform.identity.entity.UserRole;
+import org.junit.jupiter.api.BeforeEach;
+import org.springframework.test.context.bean.override.convention.TestBean;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.util.concurrent.atomic.AtomicReference;
 import java.sql.Connection;
 import java.util.UUID;
 import java.util.concurrent.*;
@@ -214,6 +222,211 @@ class CampaignConcurrencyTest extends CampaignPostgresFixture {
                 () -> creating ? create(form()).andReturn().getResponse().getStatus() : putStatus(id, "Invalid")));
         assertUnchanged(id);
         assertEquals(1, read("").get("totalElements").intValue());
+    }
+
+    private static final Instant MIDNIGHT = Instant.parse("2030-02-02T18:30:00Z");
+    private static final AtomicReference<Instant> now = new AtomicReference<>();
+    @TestBean CampaignPublicationTime publicationTime;
+
+    static CampaignPublicationTime publicationTime() {
+        Clock clock = org.mockito.Mockito.mock(Clock.class);
+        org.mockito.Mockito.when(clock.instant()).thenAnswer(call -> now.get());
+        return new CampaignPublicationTime(clock);
+    }
+
+    @BeforeEach
+    void beforeMidnight() {
+        now.set(MIDNIGHT.minusSeconds(1));
+    }
+
+    @Override
+    protected String publicationForm() {
+        return form().replace("2001-01-01", "2030-02-02");
+    }
+
+    private int publication(UUID id) throws Exception {
+        return publish(id, 0).andReturn().getResponse().getStatus();
+    }
+
+    private void succeeds(Callable<Integer> request) {
+        try {
+            assertEquals(200, request.call());
+        } catch (Exception ex) {
+            throw new AssertionError(ex);
+        }
+    }
+
+    private void publishedOnce(UUID id) throws Exception {
+        var detail = read("/" + id);
+        assertEquals("PUBLISHED", detail.get("status").stringValue());
+        assertEquals(1, detail.get("version").longValue());
+        assertEquals(1, events(id));
+        assertTrue(db.queryForObject("""
+                select published_at=created_at_expected and published_at=? from campaigns
+                join (select entity_id,created_at as created_at_expected from audit_events
+                      where action='CAMPAIGN_PUBLISHED') a on a.entity_id=campaigns.id where campaigns.id=?
+                """, Boolean.class, MIDNIGHT.minusSeconds(1).atOffset(java.time.ZoneOffset.UTC), id));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"publish", "edit", "unchanged", "publishThenEdit"})
+    void competingCampaignWriters(String first) throws Exception {
+        historical("APPROVED");
+        UUID id = readyDraft();
+        boolean editFirst = first.equals("edit") || first.equals("unchanged");
+        int result = compete(() -> succeeds(() -> editFirst
+                        ? update(id, edit(first.equals("edit") ? "Edited" : "Launch", 0)
+                                .replace("2001-01-01", "2030-02-02")).andReturn().getResponse().getStatus()
+                        : publication(id)),
+                () -> first.equals("publishThenEdit") ? putStatus(id, "Too late") : publication(id));
+        assertEquals(first.equals("unchanged") ? 200 : 409, result);
+        if (first.equals("edit")) {
+            var row = read("/" + id);
+            assertEquals("Edited", row.get("title").stringValue());
+            assertEquals("DRAFT", row.get("status").stringValue());
+            assertEquals(1, row.get("version").intValue());
+            assertEquals(0, events(id));
+        } else {
+            publishedOnce(id);
+        }
+    }
+
+    private int invalidate(String change) {
+        return change.equals("category")
+                ? db.update("update categories set is_active=false where id=?", category)
+                : db.update("update users set " + change + " where id=?", owner.getId());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"category", "role='CREATOR'", "is_active=false"})
+    void invalidationBeforePublication(String change) throws Exception {
+        historical("APPROVED");
+        UUID id = readyDraft();
+        assertEquals(change.equals("category") ? 400 : 403,
+                compete(() -> assertEquals(1, invalidate(change)), () -> publication(id)));
+        assertUnchanged(id);
+        assertEquals(0, events(id));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"category", "role='CREATOR'", "is_active=false"})
+    void invalidationWaitsForPublication(String change) throws Exception {
+        historical("APPROVED");
+        UUID id = readyDraft();
+        var waiter = new CompletableFuture<Integer>();
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var result = tx.execute(transaction -> {
+                succeeds(() -> publication(id));
+                int holder = pid();
+                var writer = pool.submit(() -> tx.execute(other -> {
+                    waiter.complete(pid());
+                    return invalidate(change);
+                }));
+                awaitBlockedWriter(await(waiter), holder);
+                return writer;
+            });
+            assertEquals(1, result.get(10, SECONDS));
+        }
+        assertEquals(1, events(id));
+        assertTrue(db.queryForObject("select version=1 and status='PUBLISHED' from campaigns where id=?",
+                Boolean.class, id));
+    }
+
+    @Test
+    void independentPublicationsDoNotSerialize() throws Exception {
+        historical("APPROVED");
+        UUID first = readyDraft();
+        UUID second = readyDraft();
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            tx.executeWithoutResult(transaction -> {
+                succeeds(() -> publication(first));
+                succeeds(() -> pool.submit(() -> publication(second)).get(10, SECONDS));
+                assertEquals(1, events(second));
+            });
+        }
+        publishedOnce(first);
+        publishedOnce(second);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void midnightWhileWaitingForLock(boolean campaignLock) throws Exception {
+        historical("APPROVED");
+        UUID id = readyDraft();
+        var waiter = new CompletableFuture<Integer>();
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var result = tx.execute(transaction -> {
+                int holder = pid();
+                db.queryForObject(campaignLock ? "select id from campaigns where id=? for update"
+                        : "select id from categories where id=? for update", UUID.class, campaignLock ? id : category);
+                var writer = pool.submit(() -> SqlProbe.during(sql -> {
+                    if (!waiter.isDone()) waiter.complete(pid());
+                }, () -> publication(id)));
+                awaitBlockedWriter(await(waiter), holder);
+                now.set(MIDNIGHT);
+                return writer;
+            });
+            assertEquals(400, result.get(10, SECONDS));
+        }
+        assertUnchanged(id);
+        assertEquals(0, events(id));
+    }
+
+    @Test
+    void managedApprovalCommitsBeforeEligibilityStatement() throws Exception {
+        UUID id = readyDraft();
+        String path = pendingDecisionPath();
+        String admin = auth(user(UserRole.ADMIN));
+        var checking = new CompletableFuture<Integer>();
+        var committed = new CompletableFuture<Void>();
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var result = pool.submit(() -> SqlProbe.during(sql -> {
+                if (sql.contains(" from verification_applications ")) {
+                    assertEquals("read committed", db.queryForObject("show transaction_isolation", String.class));
+                    checking.complete(pid());
+                    await(committed);
+                }
+            }, () -> publication(id)));
+            try {
+                int reader = await(checking);
+                tx.executeWithoutResult(transaction -> {
+                    assertNotEquals(reader, pid());
+                    try {
+                        approve(path, admin);
+                    } catch (Exception ex) {
+                        throw new AssertionError(ex);
+                    }
+                });
+            } finally {
+                committed.complete(null);
+            }
+            assertEquals(200, result.get(10, SECONDS));
+        }
+        publishedOnce(id);
+    }
+
+    @Test
+    void uncommittedManagedApprovalIsInvisibleUntilRetry() throws Exception {
+        UUID id = readyDraft();
+        String path = pendingDecisionPath();
+        String admin = auth(user(UserRole.ADMIN));
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            tx.executeWithoutResult(transaction -> {
+                try {
+                    approve(path, admin);
+                    int reviewer = pid();
+                    assertEquals(403, pool.submit(() -> SqlProbe.during(sql -> {
+                        if (sql.contains(" from verification_applications ")) assertNotEquals(reviewer, pid());
+                    }, () -> publication(id))).get(10, SECONDS));
+                    assertEquals(0, events(id));
+                    assertUnchanged(id);
+                } catch (Exception ex) {
+                    throw new AssertionError(ex);
+                }
+            });
+        }
+        assertEquals(200, publication(id));
+        publishedOnce(id);
     }
 
     private void assertUnchanged(UUID id) {

@@ -104,6 +104,20 @@ public class Campaign {
         endDate = fields.endDate();
     }
 
+    public void requirePublishable(long expectedVersion) {
+        if (status != CampaignStatus.DRAFT || publishedAt != null) {
+            throw new ResourceConflictException("Campaign is not an unpublished draft");
+        }
+        if (version == null || version != expectedVersion) throw new ResourceConflictException("Stale campaign version");
+        if (version == Long.MAX_VALUE) throw new ResourceConflictException("Campaign version exhausted");
+    }
+
+    public void publish(long expectedVersion, OffsetDateTime publicationTime) {
+        requirePublishable(expectedVersion);
+        publishedAt = java.util.Objects.requireNonNull(publicationTime);
+        status = CampaignStatus.PUBLISHED;
+    }
+
     @PrePersist
     private void onCreate() {
         onUpdate();
