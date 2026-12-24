@@ -1,7 +1,7 @@
 
 # Creator Commerce Platform
 
-A full-stack marketplace that connects content creators and businesses, enabling them to discover collaboration opportunities, manage marketing campaigns, negotiate partnerships, and track their collaborations.
+Creator Commerce Platform (InfluenceBridge) is a marketplace in development for businesses and content creators. Its Spring Boot backend supports campaign drafts and direct publication by verified businesses.
 
 ## Overview
 
@@ -9,19 +9,13 @@ Creator Commerce Platform aims to simplify influencer marketing by providing a c
 
 The platform focuses on structured campaign management, transparent negotiations, secure authentication, and reliable collaboration workflows.
 
-## Planned MVP scope
+## MVP scope
 
-- User registration and authentication
-- Role-based access for creators, businesses, and administrators
-- Creator profiles and portfolios
-- Business profiles and verification
-- [Campaign creation and draft management](docs/api/campaigns.md) (owner backend accepted)
-- Creator campaign discovery and applications
-- Offer and counteroffer negotiation
-- Collaboration confirmation and budget enforcement
-- Razorpay test-mode payment integration
-- Deliverable submission and revision workflow
-- Reviews and ratings
+The backend supports registration, JWT authentication, role-based access, creator and business profiles, and YouTube connections. Business Verification through B7.3 includes manual administrator approval or rejection.
+
+Business owners can [create and manage drafts and publish campaigns](docs/api/campaigns.md). C1 and C1-R1 cover draft management and owner reads. C2 lets eligible owners with approved Business Verification publish directly from `DRAFT` to `PUBLISHED`. Individual campaigns do not require approval.
+
+**Future work** includes creator portfolios, campaign discovery and applications, selection, offers and counteroffers, collaboration confirmation, budget commitments, Razorpay test-mode payments, deliverable submission and revision, reviews and ratings. Frontend integration is incomplete.
 
 ## Technology Stack
 
@@ -33,7 +27,7 @@ The platform focuses on structured campaign management, transparent negotiations
 - PostgreSQL
 - Flyway
 
-### Frontend
+### Frontend (planned)
 - React
 - TypeScript
 - Vite
@@ -42,25 +36,26 @@ The platform focuses on structured campaign management, transparent negotiations
 ### Tools and Integrations
 - Git and GitHub
 - Docker
-- Razorpay (Test Mode)
+- YouTube OAuth
+- Razorpay (planned test-mode integration)
 - JUnit and Testcontainers
 
-> Technology versions and dependencies will be finalized during project setup.
+See [project context](PROJECT_CONTEXT.md) for backend versions and development boundaries.
 
 ## Project Architecture
 
-The application will follow a modular monolithic architecture.
+The Spring Boot backend is a modular monolith.
 
-- Frontend: React-based user interface
+- Frontend: planned React-based user interface
 - Backend: Spring Boot REST API
 - Database: PostgreSQL
-- External integrations: Payment gateway and future third-party services
+- External integrations: YouTube OAuth, private verification document storage and a planned payment gateway
 
 ## Repository Structure
 
 ```text
 creator-commerce-platform/
-├── frontend/
+├── frontend/ (planned)
 ├── backend/
 ├── docs/
 │   ├── architecture/
@@ -75,9 +70,11 @@ creator-commerce-platform/
 
 ## Development Status
 
-The owner accepted C1 campaign drafts and C1-R1 hardening for MVP backend development. Campaign publication, creator applications and frontend integration remain pending. See [development status](docs/development-status.md) for implemented features, verification evidence and the roadmap. Staging and production deployment require separate approval.
+The owner accepted C1, C1-R1 and C2 for MVP backend development. The independent C2 review returned **PASS WITH CONCERNS**. The owner deferred all eight findings. C2 documentation review and owner-controlled Git integration are pending. C3 has not started. See [development status](docs/development-status.md) for implemented features, verification evidence and the roadmap. Staging and production deployment require separate approval.
 
 ## Development Workflow
+
+The owner controls all Git operations. The following is the project workflow for authorized changes.
 
 1. Create a feature branch from `develop`.
 2. Implement the assigned feature.
@@ -99,7 +96,7 @@ Project documentation will be maintained in the `docs/` directory.
 ## Future Enhancements
 
 - AI-powered creator and campaign matching
-- Social media account integrations
+- Additional social integrations beyond YouTube (Instagram deferred)
 - Campaign analytics
 - Automated notifications
 - Advanced payment and payout workflows

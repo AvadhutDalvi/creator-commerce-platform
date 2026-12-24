@@ -6,7 +6,7 @@ The [project context](../PROJECT_CONTEXT.md) describes the architecture and work
 
 **Historical decision · 17 December 2026** — The owner [accepted the Business Verification document management backend through B6](architecture/business-verification-mvp-closure.md) for MVP development. B6.1 remains deferred and incomplete.
 
-**Current status** — The owner accepted C1 and C1-R1 for MVP backend development after independent review. Business Verification remains implemented through B7.3, including the accepted owner-read consistency remediation. Frontend integration is incomplete. Staging and production deployment remain unapproved.
+**Current status** — The owner accepted C1, C1-R1 and C2 for MVP backend development. Verified businesses can publish directly. Administrators still approve Business Verification applications, with no separate campaign approval step. Business Verification remains implemented through B7.3, including the accepted owner-read consistency remediation. Frontend integration is incomplete. Staging and production deployment remain unapproved.
 
 ## Completed work
 
@@ -17,7 +17,7 @@ The [project context](../PROJECT_CONTEXT.md) describes the architecture and work
 | Business profiles | Registration creates the profile. Owners can retrieve and update it. |
 | YouTube integration | YouTube is the only enabled MVP social provider. OAuth initiation and callback, single-use state, PKCE, channel lookup, encrypted credentials, refresh, reconnect, account listing and local disconnect are implemented. |
 | Business Verification | Fixed V1 requirements, owner-authorized drafts, private PDFs and recovery, immutable submission snapshots, administrator review, audited approval or rejection, owner status and history. |
-| Campaigns | Active business owners can create multiple complete drafts, list and retrieve their campaigns across statuses, and replace draft fields with an expected version. See the [campaign API and transaction flows](api/campaigns.md). |
+| Campaigns | Active business owners can create multiple complete drafts, list and retrieve their campaigns across statuses, and replace draft fields with an expected version. Verified, eligible owners can publish directly with a mandatory audit event. See the [campaign API and transaction flows](api/campaigns.md). |
 
 ## Business Verification milestones
 
@@ -97,9 +97,46 @@ Current status and history include decision outcomes, remarks, timestamps and su
 | Business Verification | Document management accepted through B6. B6.1 remains deferred and incomplete. B7.1–B7.3 are implemented with the accepted owner-read fix. B7.4 remains deferred. |
 | C1 — Campaign Foundation and Draft Management | **Accepted** for MVP backend development, including [V17](database/database-design.md#71-campaigns) and the four owner endpoints. |
 | C1-R1 — Campaign Security, Consistency and Regression Hardening | **Accepted**. The independent remediation review returned **PASS**. Final owner approval received. No mandatory production remediation remains. |
-| C1 documentation alignment | Current authorized activity, pending owner review. |
-| Git operations | Pending separate authorization and controlled by the owner. |
-| C2 | Not started. Scope awaits future discussion. |
+| C1 integration | C1 and C1-R1 merged through PR #9. Recorded `develop` merge commit `493f4583e085bd90da0ec47f6b255bcb0e1dde3a`. |
+| C2 — Direct Campaign Publication | **Accepted**. The owner accepted the independent **PASS WITH CONCERNS** verdict and deferred all eight findings. No mandatory production remediation was identified. |
+| C2 documentation and Git integration | Documentation alignment complete, pending owner review. Git operations remain pending separate owner authorization. |
+| C3 — Creator Campaign Discovery | Proposed next milestone. Scope has not been finalized. Work has not started. |
+| Later marketplace work | Creator applications, selection, negotiation, collaboration and payments remain future work. |
+
+### Accepted C2 verification baseline
+
+The independent review reconciled **70 Surefire class reports** against their text summaries. All 535 previously accepted test-case identities were represented, with zero missing. All 54 additional C2 cases passed. These are recorded results from implementation and review. Documentation alignment did not rerun verification.
+
+| Backend total | Passed | Failures | Errors | Skipped |
+| ---: | ---: | ---: | ---: | ---: |
+| 589 | 578 | 0 | 0 | 11 |
+
+All skips were existing Instagram cases. All **115 campaign tests** passed. The **87 PostgreSQL 17-backed cases** include 29 concurrency cases and 6 embedded HTTP cases. Real HTTP transport covered declared and unknown-length chunked bodies. PostgreSQL tests exercised competing writers, managed verification approval, midnight lock waits and rollback after audit failures.
+
+The recorded isolated clean Maven verification succeeded from `backend/`. It required synthetic process-local settings, live integrations disabled and a disposable PostgreSQL 17 Testcontainers default datasource named `c2_regression`, including for the social refresh-lock test. Campaign fixtures used their own disposable containers. **The command alone does not establish isolation.**
+
+```powershell
+.\mvnw.cmd --offline "-Dspring.datasource.driver-class-name=" clean verify
+```
+
+Spring Boot repackaging and independent archive inspection succeeded. The eight affected production class hashes matched their compiled counterparts. All 17 packaged migration hashes matched source. Packaged startup, staging and release readiness remain unverified.
+
+### C2 independent review findings
+
+The owner approved all eight deferrals below. These IDs identify review findings, separate from the C2 technical decisions. No C2-R1 remediation cycle is authorized.
+
+| Finding | Severity | Owner-approved disposition |
+| --- | --- | --- |
+| C2-01 · Earlier Business Verification pools | Medium · test infrastructure | Investigate and clean up pool and container lifecycles under separate authorization before release-readiness verification. |
+| C2-02 · Publication versus PUT | Low | Isolate the non-draft conflict by using the resulting version or checking the specific error. The waiting PUT also has a stale version. |
+| C2-03 · Raw database comparisons | Low | Extend rollback and denial assertions beyond DTOs or partial rows to include ownership, legacy label, content, lifecycle, timestamps and version. |
+| C2-04 · Generated SQL observation | Low | Require observation of the eligibility query in both approval interleavings. SQL formatting changes can bypass one PID assertion. |
+| C2-05 · Shared test clock | Low | Protect the mutable clock or explicitly serialize these cases before enabling parallel test methods. |
+| C2-06 · Verification revocation | Informational | Reassess synchronization of approval checks if revocation, suspension or expiry is introduced. |
+| C2-07 · Publication audit uniqueness | Informational | Accepted design limitation. Campaign locking and state checks prevent duplicates through the supported path. V7 has no publication-specific uniqueness constraint. |
+| C2-08 · Non-Git inventory | Informational | Accepted evidence limitation. Exclusions and metadata-only entries limit preservation claims to the inventoried scope. |
+
+**C2-01 remains open.** The reviewer traced 15 background PostgreSQL connection refusals to seven earlier Business Verification application contexts. No identified originating pool belonged to the new C2 publication tests. No associated failed active campaign database operation, missing case or additional skip was identified. The strongest explanation is that Spring contexts and their Hikari pools outlived class-scoped disposable PostgreSQL containers. The exact shutdown sequence remains unproven. This warrants test-infrastructure maintenance. No C2 production defect was established.
 
 ### Accepted C1-R1 verification baseline
 
@@ -132,15 +169,17 @@ The owner deferred these non-blocking findings without starting C1-R2.
 | R1-02 | Informational | Add a dedicated regression for a request stream throwing `IOException`. |
 | R1-03 | Informational | Revisit SQL observation when changing persistence providers or generated statement formatting. |
 
-Campaign submission, moderation, publication and other lifecycle transitions, deletion, creator applications, invitations and frontend integration remain unimplemented. Partial drafts, autosave and POST idempotency are deferred. A retry after a lost create response may produce another draft. Platform-wide request limits, rate limiting and slow-client protection remain separate infrastructure work.
+### Remaining campaign scope
+
+The approved MVP flow is `DRAFT` → `PUBLISHED`. The previous campaign submission and administrator approval proposal is superseded. Campaign reporting, administrative moderation, pause, closure, deletion, republication and published editing are unsupported. Partial drafts, autosave and draft creation idempotency are deferred. A retry after a lost create response may produce another draft. Platform-wide request limits, rate limiting and slow-client protection remain separate infrastructure work.
 
 ## Other unfinished work
 
 | Status | Scope |
 | --- | --- |
 | Partial | YouTube refresh logic exists. Automated refresh scheduling is absent. [Disconnect](api/social-accounts.md) removes local credentials and retains profile history. It does not revoke access at Google. |
-| Schema foundations | Creator portfolios, creator verification, campaign applications, offers, collaborations, deliverables, disputes, reviews, payments, notifications and outbox processing lack complete workflows. Business Verification already writes evidence-access and decision audit events. |
-| Planned and unimplemented | Creator and campaign discovery, negotiation and collaboration workflows, mutual acceptance of immutable final terms, budget reservations and aggregate commitment enforcement, Razorpay processing, versioned fee accounting and the frontend. |
+| Schema foundations | Creator portfolios, creator verification, campaign applications, offers, collaborations, deliverables, disputes, reviews, payments, notifications and outbox processing lack complete workflows. Business Verification writes evidence-access and decision events. C2 records publication events. |
+| Planned and unimplemented | Creator and campaign discovery, applications, applicant selection and ranking, communication and invitations, negotiation and collaboration workflows, mutual acceptance of immutable final terms, budget reservations and aggregate commitment enforcement, Razorpay processing and settlement, versioned fee accounting and the frontend. |
 | Explicitly deferred | Instagram OAuth/API activation, platform fee activation, OCR, AI verification and automatic government registry checks. |
 
 ## Historical verification after the B7.3 owner-read fix · 23 December 2026

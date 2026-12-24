@@ -54,12 +54,17 @@ class CampaignHttpTest extends CampaignPostgresFixture {
     }
 
     private JsonNode send(UUID id, String body, boolean chunked, String type, String token, int code) throws Exception {
+        return send(id == null ? "" : "/" + id, id == null ? "POST" : "PUT", body, chunked, type, token, code);
+    }
+
+    private JsonNode send(String path, String method, String body, boolean chunked, String type, String token,
+                          int code) throws Exception {
         byte[] bytes = body.getBytes(UTF_8);
         var publisher = chunked ? HttpRequest.BodyPublishers.ofInputStream(() -> new ByteArrayInputStream(bytes))
                 : HttpRequest.BodyPublishers.ofByteArray(bytes);
-        var url = URI.create("http://127.0.0.1:" + port + ROOT + (id == null ? "" : "/" + id));
+        var url = URI.create("http://127.0.0.1:" + port + ROOT + path);
         var request = HttpRequest.newBuilder(url).timeout(Duration.ofSeconds(15))
-                .header("Content-Type", type).method(id == null ? "POST" : "PUT", publisher);
+                .header("Content-Type", type).method(method, publisher);
         if (token != null) request.header("Authorization", token);
         var response = client.send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
         assertEquals(code, response.statusCode());
@@ -69,6 +74,34 @@ class CampaignHttpTest extends CampaignPostgresFixture {
         if (code >= 400) assertTrue(envelope.get("data").isNull());
         if (code == 413) assertEquals("Campaign request exceeds 65536 bytes", envelope.get("message").stringValue());
         return envelope.get("data");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void publicationTransport(boolean chunked) throws Exception {
+        historical("APPROVED");
+        String json = "{\"version\":0}";
+        String type = "application/json";
+        UUID id = readyDraft();
+        String path = "/" + id + "/publish";
+        var before = read("/" + id);
+        for (int length : new int[]{65537, 512 * 1024}) {
+            send(path, "POST", padded(json, length), chunked, type, bearer, 413);
+        }
+        if (!chunked) {
+            for (String bad : new String[]{"", "{"}) send(path, "POST", bad, false, type, bearer, 400);
+            send(path, "POST", json, false, "text/plain", bearer, 415);
+            send(path, "POST", padded(json, 65537), false, type, null, 401);
+            send(path, "POST", padded(json, 65537), false, type, auth(user(UserRole.CREATOR)), 403);
+        }
+        assertEquals(before, read("/" + id));
+        assertEquals(0, events(id));
+        assertEquals("PUBLISHED", send(path, "POST", padded(json, 65536), chunked, type, bearer, 200)
+                .get("status").stringValue());
+        assertEquals(1, events(id));
+        UUID ordinary = readyDraft();
+        send("/" + ordinary + "/publish", "POST", json, chunked, type, bearer, 200);
+        assertEquals(1, events(ordinary));
     }
 
     private static String padded(String body, int length) {

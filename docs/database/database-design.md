@@ -5,7 +5,7 @@
 > **Persistence:** Spring Data JPA / Hibernate  
 > **Schema management:** Flyway  
 > **Primary key strategy:** UUID  
-> **Original design draft** — 1 November 2026. Section 7.1 reflects the accepted C1 campaign schema through V17.
+> **Original design draft** — 1 November 2026. Sections 7.1 and 11.2 reflect accepted C2 publication using the existing schema through V17.
 
 ---
 
@@ -13,11 +13,11 @@
 
 This document is the master reference for the Creator Commerce Platform database. It consolidates the agreed MVP modules, entities, relationships, constraints, and important business rules.
 
-The database supports the end-to-end marketplace workflow:
+The design covers both implemented and future marketplace workflows.
 
 1. Account registration and profile creation.
 2. Creator and business verification.
-3. Campaign creation, moderation, and publication.
+3. Campaign drafts and direct publication by verified owners.
 4. Creator applications.
 5. Collaboration creation and offer negotiation.
 6. Mutual offer acceptance and campaign-budget commitment.
@@ -316,7 +316,7 @@ Stores administrator decisions. Each review decision is preserved as a separate 
 
 ### 7.1 `campaigns`
 
-Stores campaigns created by business owners. [C1](../api/campaigns.md) implements complete drafts and owner reads. The submission, publication, application and commitment rules below describe future workflows.
+The [campaign API](../api/campaigns.md) supports complete drafts and owner reads (C1 and C1-R1) and direct publication (C2). Creator applications and commitments are future workflows.
 
 | Column | PostgreSQL type | Rules / purpose |
 |---|---|---|
@@ -337,7 +337,7 @@ Stores campaigns created by business owners. [C1](../api/campaigns.md) implement
 | `updated_at` | TIMESTAMPTZ | NOT NULL |
 | `published_at` | TIMESTAMPTZ | Nullable; set when published |
 
-**Campaign statuses**
+**Persisted campaign statuses**
 
 - `DRAFT`
 - `SUBMITTED_FOR_REVIEW`
@@ -360,19 +360,25 @@ Stores campaigns created by business owners. [C1](../api/campaigns.md) implement
 
 - The backfill trims surrounding whitespace and lowercases the legacy label and each category name and slug. It accepts exactly one distinct matching category ID, including an inactive historical category. A name and slug matching the same ID count once.
 - An unmatched or ambiguous label raises an exception and rolls back the migration. Review and explicitly correct the conflict before retrying. V17 creates no fallback category. After successful matching it enforces `NOT NULL` and `fk_campaigns_category` on `category_id`.
-- Historical text, campaign IDs, owners, amounts, dates, statuses, timestamps and application and collaboration links survive the upgrade. New campaigns and category changes store the canonical slug in `category`. Editing other fields preserves the original text. The active-category, INR, budget and capacity limits apply to draft writes without imposing retrospective limits on historical rows.
+- Historical text, campaign IDs, owners, amounts, dates, statuses, timestamps and application and collaboration links survive the upgrade. New campaigns and category changes store the canonical slug in `category`. Editing other fields preserves the original text. The active-category, INR, budget and capacity limits apply at draft write and publication time. Existing historical rows remain readable.
 - Existing versions start at zero. `chk_campaigns_version_nonnegative` enforces `version >= 0`. The `trg_campaign_owner` trigger calls `prevent_campaign_reassignment()` before updates of `business_profile_id` when the value changes. The V4 collaboration ownership guard remains in place.
 - `idx_campaigns_owner_created` covers `(business_profile_id, created_at DESC, id DESC)` for owner pagination.
 
 **Deferred deployment concern · C1-03.** V17 takes `ACCESS EXCLUSIVE` on `campaigns` before `SHARE ROW EXCLUSIVE` on `categories` to stabilize the backfill. Campaign reads and writes can wait while V17 waits for catalog writers. Review lock order and rehearse at representative volume before deployment. Disposable upgrade tests do not establish deployment status.
 
-**Future submission and publication rules**
+**Accepted C2 publication**
 
-- Only verified/eligible businesses may submit campaigns for review, according to the verification policy.
-- Every campaign must receive administrator approval before it becomes `PUBLISHED`.
+An eligible owner can save drafts without verification. To publish, the same business profile must have an administrator-approved `BUSINESS` verification application. Any committed approval qualifies, including historical records. Direct `DRAFT` → `PUBLISHED` supersedes the planned campaign review step. The other four persisted statuses support historical reads only.
+
+C2 reuses V3 `status` and `published_at`, V17 `category_id`, immutable ownership and optimistic `version`, and the [V7 publication audit](#112-audit_events). V1–V17 remain unchanged. There is no V18, campaign-review table, publication-history table or new uniqueness constraint.
+
+The service locks and refreshes the owned campaign before taking shared account and profile locks. It rechecks ownership, approval, state and version before locking the active category and validating saved content. Publication preserves the legacy label and work dates. The start date must be today or later in Asia/Kolkata. Future dates publish immediately. See the [publication contract](../api/campaigns.md#publish-a-campaign) for validation and conflicts.
+
+**Future application and commitment rules**
+
 - Only `PUBLISHED` campaigns accept new applications.
 - `PAUSED` and `CLOSED` campaigns do not accept new applications.
-- A campaign can be paused and later republished through an authorized transition.
+- Pause, closure, deletion, republication, reporting and administrative moderation are outside C2.
 - Campaign budget means total confirmed commitments, not only payments already captured.
 - Cancellation must update the collaboration status and release capacity in the same transaction.
 
@@ -387,7 +393,7 @@ Stores campaigns created by business owners. [C1](../api/campaigns.md) implement
 
 ### 7.2 `applications`
 
-Stores creator applications to campaigns.
+The schema reserves this table for future creator applications to campaigns.
 
 | Column | PostgreSQL type | Rules / purpose |
 |---|---|---|
@@ -832,10 +838,27 @@ Stores important user and system actions for traceability.
 
 - Index on `(entity_type, entity_id, created_at DESC)`.
 - Index on `(actor_user_id, created_at DESC)`.
-- Audit events are append-only through application permissions and service design.
-- Record significant actions such as verification decisions, campaign moderation, offer creation/acceptance, payment state changes, deliverable decisions, dispute creation, and collaboration status changes.
+- Preserve audit history in application design. V7 does not enforce universal immutability or publication-event uniqueness.
+- Implemented events include verification evidence access, decisions and campaign publication. Auditing moderation, offers, payments, deliverables, disputes and collaboration changes remains future work.
 - Do not record passwords, tokens, payment credentials, private document contents, or other secrets in `metadata`.
 - Avoid recording every page view or read operation.
+
+**C2 publication event**
+
+`CampaignPublicationAudit.record` requires an existing transaction (`MANDATORY`). Its parameterized `JdbcTemplate` insert must affect exactly one row. It records the persisted business owner's UUID as `actor_user_id`, `CAMPAIGN_PUBLISHED` as `action`, `CAMPAIGN` as `entity_type` and the campaign UUID as `entity_id`. The event's `created_at` equals `published_at` and `ip_address` remains null.
+
+The service captures the previous version before mutation and reads the resulting version after Hibernate flush. Example JSONB metadata for the first transition from version zero follows.
+
+```json
+{
+  "previousStatus": "DRAFT",
+  "resultingStatus": "PUBLISHED",
+  "previousVersion": 0,
+  "resultingVersion": 1
+}
+```
+
+Campaign mutation and event commit together. Audit failure rolls back publication. The campaign write lock and state guard prevent repeated or competing requests from producing duplicate success events through this application path.
 
 ### 11.3 `outbox_events`
 
@@ -916,7 +939,7 @@ These rules must be protected by a combination of database constraints, transact
 
 ### Campaigns and applications
 
-7. Every campaign requires administrator approval before publication.
+7. Eligible owners publish directly after Business Verification approval. Rules 8–10 describe future creator applications.
 8. Only published campaigns accept applications.
 9. A creator can apply only once to a campaign.
 10. Application acceptance starts negotiation; it does not confirm the collaboration.
@@ -958,7 +981,7 @@ These rules must be protected by a combination of database constraints, transact
 34. Webhook events are signature-verified and processed idempotently.
 35. Notifications, audit events, and outbox events serve separate purposes.
 36. Outbox event insertion occurs in the same transaction as the business operation.
-37. Audit history is append-only.
+37. Preserve audit history as a design requirement. The generic V7 table does not enforce append-only access.
 38. No escrow, wallet, automated creator payout, or RabbitMQ is included in the MVP.
 
 ## 14. Transaction boundaries and concurrency-sensitive operations
@@ -967,6 +990,7 @@ The following operations require explicit transactional handling:
 
 | Operation | Required protection |
 |---|---|
+| Publish campaign (C2) | Lock owned draft, check eligibility and version, flush transition and record one audit event in the same transaction |
 | Accept application and create collaboration | Atomic status change and collaboration creation; unique `application_id` protects against duplicates |
 | Create offer version and update current pointer | Atomic insert and pointer update; prevent stale concurrent offers |
 | Accept offer | Lock/check current version, expiry, participant, and duplicate acceptance |

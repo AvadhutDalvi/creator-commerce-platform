@@ -25,7 +25,7 @@ class CampaignDraftServiceTest {
     private final CampaignRepository repo = mock(CampaignRepository.class);
     private final EntityManager em = mock(EntityManager.class);
     private final CampaignMapper mapper = mock(CampaignMapper.class);
-    private final CampaignDraftService writes = new CampaignDraftService(actors, repo, mapper, em);
+    private final CampaignDraftService writes = new CampaignDraftService(actors, repo, mapper, em, new CampaignCategoryGuard(em));
     private final UUID profile = UUID.randomUUID(), id = UUID.randomUUID(), category = UUID.randomUUID();
     private final BusinessProfile business = mock(BusinessProfile.class);
     private final CampaignActorResolver.Owner owner = new CampaignActorResolver.Owner(mock(User.class), business);

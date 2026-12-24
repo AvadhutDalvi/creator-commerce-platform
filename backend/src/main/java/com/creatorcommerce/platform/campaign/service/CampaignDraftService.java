@@ -3,11 +3,9 @@ package com.creatorcommerce.platform.campaign.service;
 import com.creatorcommerce.platform.campaign.dto.*;
 import com.creatorcommerce.platform.campaign.entity.Campaign;
 import com.creatorcommerce.platform.campaign.repository.CampaignRepository;
-import com.creatorcommerce.platform.category.entity.Category;
 import com.creatorcommerce.platform.common.exception.ResourceConflictException;
 import com.creatorcommerce.platform.common.exception.ResourceNotFoundException;
 import jakarta.persistence.EntityManager;
-import jakarta.persistence.EntityNotFoundException;
 import jakarta.persistence.LockModeType;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -20,9 +18,11 @@ public class CampaignDraftService {
     private final CampaignRepository campaigns;
     private final CampaignMapper mapper;
     private final EntityManager em;
+    private final CampaignCategoryGuard categories;
 
     public CampaignDraftService(CampaignActorResolver actors, CampaignRepository campaigns,
-                                CampaignMapper mapper, EntityManager em) {
+                                CampaignMapper mapper, EntityManager em, CampaignCategoryGuard categories) {
+        this.categories = categories;
         this.actors = actors;
         this.campaigns = campaigns;
         this.mapper = mapper;
@@ -34,7 +34,7 @@ public class CampaignDraftService {
     public CampaignResponse create(CreateCampaignDraftRequest request) {
         var owner = actors.resolve();
         actors.revalidate(owner);
-        var category = activeCategory(request.categoryId());
+        var category = categories.activeCategory(request.categoryId());
         return mapper.detail(campaigns.saveAndFlush(Campaign.createDraft(owner.profile(), category, request)));
     }
 
@@ -50,22 +50,9 @@ public class CampaignDraftService {
         campaign.requireDraft();
         if (campaign.getVersion() != request.version()) throw new ResourceConflictException("Stale campaign version");
         var fields = request.fields();
-        campaign.updateDraft(activeCategory(fields.categoryId()), fields);
+        campaign.updateDraft(categories.activeCategory(fields.categoryId()), fields);
         campaigns.flush();
         return mapper.detail(campaign);
-    }
-
-    private Category activeCategory(UUID id) {
-        try {
-            Category category = em.find(Category.class, id, LockModeType.PESSIMISTIC_READ);
-            if (category != null) {
-                em.refresh(category, LockModeType.PESSIMISTIC_READ);
-                if (category.isActive()) return category;
-            }
-        } catch (EntityNotFoundException ignored) {
-            // A removed category is also an invalid selection.
-        }
-        throw new IllegalArgumentException("Select an active category");
     }
 
     private static ResourceNotFoundException missing() {
