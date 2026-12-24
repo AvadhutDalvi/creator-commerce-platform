@@ -1,7 +1,7 @@
 # Entity Relationship Diagram (ERD)
 
 **Project:** Creator–Business Marketplace  
-**Verification scope** — Updated through V14. Other module diagrams include historical design notes.
+**Diagram scope** — Business Verification through V14 and campaigns through V17. Other module diagrams include historical design notes.
 Use Flyway migrations for the physical schema and [database design](database-design.md) for lifecycle rules.
 
 This document visualizes the current database schema and proposed target design. Existing migration-backed tables and planned social-integration changes are identified separately. Diagrams are split by domain for readability on GitHub. The overview shows the main cross-module relationships; domain diagrams show key columns and detailed relationships.
@@ -28,6 +28,7 @@ erDiagram
     CREATOR_PROFILES ||--o{ CREATOR_PORTFOLIO_ITEMS : showcases
     CREATOR_PROFILES ||--o{ APPLICATIONS : submits
     BUSINESS_PROFILES ||--o{ CAMPAIGNS : creates
+    CATEGORIES ||--o{ CAMPAIGNS : classifies
     CAMPAIGNS ||--o{ APPLICATIONS : receives
     APPLICATIONS ||--o| COLLABORATIONS : may_create
     COLLABORATIONS ||--o| OFFER_VERSIONS : current_offer
@@ -294,7 +295,7 @@ erDiagram
 
 ## 5. Campaigns and applications
 
-Tables: `campaigns`, `applications`.
+The [V17 campaign schema](database-design.md#71-campaigns) links each campaign to one business profile and one shared category. C1 implements [owner draft management](../api/campaigns.md). Creator applications remain schema-only.
 
 ```mermaid
 erDiagram
@@ -304,9 +305,17 @@ erDiagram
     CREATOR_PROFILES {
         uuid id PK
     }
+    CATEGORIES {
+        uuid id PK
+        string name
+        string slug UK
+        boolean is_active
+    }
     CAMPAIGNS {
         uuid id PK
         uuid business_profile_id FK
+        uuid category_id FK
+        bigint version
         string title
         text description
         string category
@@ -332,11 +341,14 @@ erDiagram
         datetime updated_at
     }
     BUSINESS_PROFILES ||--o{ CAMPAIGNS : creates
+    CATEGORIES ||--o{ CAMPAIGNS : classifies
     CAMPAIGNS ||--o{ APPLICATIONS : receives
     CREATOR_PROFILES ||--o{ APPLICATIONS : submits
 ```
 
-**Rules:** Every campaign requires admin approval before publication. Enforce unique `(campaign_id, creator_profile_id)`. Budget (`budget_minor`) and creator capacity are hard limits. Campaigns also include category and date range; application proposals retain currency and `applied_at`. Only confirmed, non-cancelled collaborations consume budget and capacity; cancellation releases both in the same transaction.
+**Current schema.** Ownership is immutable. `category_id` identifies the category, `category` retains historical text and `version` protects edits. Applications have a unique `(campaign_id, creator_profile_id)` pair.
+
+**Future workflows.** Publication requires administrator approval. Confirmed commitments must respect both budget and creator capacity. Cancellation must release both atomically.
 
 ## 6. Collaborations and negotiations
 

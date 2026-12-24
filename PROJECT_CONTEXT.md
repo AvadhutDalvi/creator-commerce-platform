@@ -1,12 +1,14 @@
 # Creator Commerce Platform (InfluenceBridge)
 
-InfluenceBridge connects businesses with content creators. The intended marketplace lets businesses publish campaigns, creators discover and apply for work, and both parties negotiate terms, manage deliverables and settle payments. The backend implements accounts, profiles, YouTube connections and business verification through manual administrator approval or rejection (B7.3).
+InfluenceBridge connects businesses with content creators. The intended marketplace lets businesses publish campaigns, creators discover and apply for work, and both parties negotiate terms, manage deliverables and settle payments. The backend implements accounts, profiles, YouTube connections, business verification through manual administrator approval or rejection (B7.3) and owner-managed campaign drafts (C1 and C1-R1).
 
 **Onboarding baseline · 14 December 2026** — `develop` at `a653f56` (`merge: add business verification foundation and APIs`). The locally recorded `origin/develop` matched HEAD during onboarding. No fresh remote check was performed.
 
 **Historical decision · 17 December 2026** — The owner [accepted document management through B6](docs/architecture/business-verification-mvp-closure.md) for MVP development. B6.1 live REST-to-Cloudinary verification remains deferred and incomplete.
 
-**Current readiness** — The backend through B7.3 includes the accepted owner-read consistency fix. Frontend integration can begin with controlled fixtures and remains incomplete. Live-provider staging and production release are not approved. See [development status](docs/development-status.md) for review findings, test evidence and deployment prerequisites.
+**Current readiness** — Business Verification through B7.3 includes the accepted owner-read consistency fix. The owner accepted C1 — Campaign Foundation and Draft Management and C1-R1 — Campaign Security, Consistency and Regression Hardening for MVP backend development. The independent remediation review returned **PASS** with no mandatory production fixes outstanding. Frontend integration can begin with controlled fixtures and remains incomplete. Staging and production deployment remain unapproved.
+
+**Current checkpoint** — The owner approved the five-file C1 documentation alignment. Updating `PROJECT_CONTEXT.md` is the current documentation activity. Git operations remain owner-controlled and require separate authorization. C2 has not started and awaits future scope discussion.
 
 ## Where to start
 
@@ -27,6 +29,7 @@ The backend is a modular monolith built with Java 25, Spring Boot 4.1.2, Spring 
 | `category` | Active category listing |
 | `social` | YouTube OAuth, channel identity, encrypted credentials, refresh, listing and local disconnect |
 | `businessverification` | Owner authorization, requirements, drafts, private PDFs and recovery, submission snapshots, administrator review and decisions, owner status and history |
+| `campaign` | Complete-form draft creation, owner-scoped listing and detail retrieval across statuses, and version-checked draft replacement. See the [campaign API](docs/api/campaigns.md). |
 | `common` | API response envelope, exception handling and application health |
 
 Controllers validate requests and delegate business rules to services. Services define transaction boundaries, use repositories for persistence and map results to DTOs. Keep controllers thin, use Bean Validation and route domain errors through the shared exception handler.
@@ -39,7 +42,15 @@ Derive ownership from the principal. For sensitive actions, reload the persisted
 
 ### Persistence and concurrency
 
-Flyway V13 provisions the initial checklist, V14 tracks document history and upload operations, V15 seals submission evidence and V16 links decisions to submissions. Migration files describe the intended schema. Verify the applied versions separately for each environment. Preserve applied migrations and add new ones for changes. Hibernate validates mappings with `ddl-auto=validate` and Open Session in View is disabled. Load relationships within transactions, lock competing writes explicitly and protect invariants with database constraints.
+The repository contains Flyway migrations V1–V17. V13 provisions the initial checklist, V14 tracks document history and upload operations, V15 seals submission evidence and V16 links decisions to submissions. [V17](docs/database/database-design.md#71-campaigns) links campaigns to the shared category master, backfills only unambiguous matches and preserves historical labels. It adds a nonnegative optimistic version starting at zero, prevents owner reassignment and indexes owner listings.
+
+Migration files describe the intended schema. Verify the applied versions separately for each environment. Preserve applied migrations and add new ones for changes. Hibernate validates mappings with `ddl-auto=validate` and Open Session in View is disabled. Load relationships within transactions, lock competing writes explicitly and protect invariants with database constraints.
+
+### Campaign drafts
+
+Active persisted business owners can create multiple complete drafts without completed Business Verification. Creation sets `DRAFT` and only drafts are editable. Each write requires one active category, an INR budget of 1–1,000,000,000 paise (maximum INR 10,000,000), 1–100 creators and valid ISO dates. The end date may equal or follow the start date. Past dates are allowed. Campaign POST and PUT enforce a 65,536-byte body limit before strict JSON parsing and return HTTP 413 for overflow.
+
+Detail and listing use read-only `REPEATABLE_READ` transactions. Each GET uses one snapshot for authorization, profile and campaign data, including listing totals. An in-flight GET can finish on its original snapshot after revocation. Writes refresh the account, profile and selected category under shared locks. PUT first locks the owned campaign, then rechecks eligibility, ownership, draft status and the expected version before validating the category. Stale edits return HTTP 409. Unchanged valid updates preserve the version and update timestamp.
 
 ## Business Verification MVP
 
@@ -66,11 +77,14 @@ On the current-status API, `canCreateDraft` reports business eligibility. `check
 ## Other product decisions and limits
 
 - **Implemented integration.** YouTube is the only enabled MVP social provider. Preserve its OAuth flow and tests. [Social accounts](docs/api/social-accounts.md) explains listing and local disconnect. Instagram integration is deferred.
-- **Unimplemented marketplace workflows.** Campaigns, campaign applications, negotiations, collaboration management, deliverable reviews and payments have schema foundations. Their business workflows remain unimplemented.
+- **Unimplemented marketplace workflows.** Campaign submission, moderation, publication, further lifecycle transitions, deletion and frontend integration remain pending. Creator discovery, invitations, applications, negotiations, collaboration management, deliverable reviews, budget reservations and payments remain unimplemented.
+- **Campaign limitations.** POST idempotency is deferred, so retries can create separate drafts. Platform-wide request limits, rate limiting and slow-client protection remain separate deployment work. [Owner-approved deferrals](docs/development-status.md#owner-approved-deferrals) cover V17 lock contention and deployment rehearsal (C1-03), Unicode title-overflow test precision (R1-01), a missing stream `IOException` regression (R1-02) and SQL observation tied to generated formatting (R1-03).
 - **Approved marketplace rules.** Offers and counteroffers must create immutable versions. Confirmation requires both parties to accept the same final version. Campaign budgets must have a hard cap.
 - **Deferred work.** Platform fees remain inactive for the MVP. Future accounting must support configurable, versioned fee policies, gross amounts, fees, creator net amounts, refunds and adjustments. OCR, AI verification and automated registry checks are outside the initial MVP.
 
 ## Testing conventions
+
+**Accepted C1-R1 baseline** — [Isolated clean Maven verification](docs/development-status.md#accepted-c1-r1-verification-baseline) succeeded with 535 backend tests, 524 passed, zero failures or errors and 11 existing Instagram skips. All 61 campaign tests passed, including 38 PostgreSQL 17-backed cases covering 14 concurrency and 4 embedded HTTP cases. Spring Boot packaging and independent archive inspection succeeded. Packaged startup remains unverified pending a separately approved smoke test.
 
 Use JUnit and Mockito for business rules, controller tests and MockMvc for HTTP behavior, and PostgreSQL 17 Testcontainers for migrations, constraints, transactions and concurrency. Include failure paths and ownership checks. Review [test isolation and evidence](docs/development-status.md) before running the full suite against a disposable test database.
 

@@ -18,7 +18,9 @@ class BusinessVerificationV16MigrationTest extends DecisionFixture {
     @Test
     void freshSchemaAndUpgradePreserveHistoricalRows() {
         flyway.validate();
-        assertEquals("16", flyway.info().current().getVersion().getVersion());
+        assertEquals("17", flyway.info().current().getVersion().getVersion());
+        assertTrue(java.util.Arrays.stream(flyway.info().applied())
+                .anyMatch(migration -> "16".equals(migration.getVersion().getVersion())));
         var source = new DriverManagerDataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
         String schema = "history_" + UUID.randomUUID().toString().replace("-", "");
         Flyway.configure().dataSource(source).schemas(schema).target("15").load().migrate();

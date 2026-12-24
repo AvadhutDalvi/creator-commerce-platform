@@ -6,7 +6,7 @@ The [project context](../PROJECT_CONTEXT.md) describes the architecture and work
 
 **Historical decision · 17 December 2026** — The owner [accepted the Business Verification document management backend through B6](architecture/business-verification-mvp-closure.md) for MVP development. B6.1 remains deferred and incomplete.
 
-**Current status** — Business Verification is implemented through B7.3, including the accepted owner-read consistency remediation. Continued MVP development and frontend integration using controlled fixtures can proceed. Frontend integration is incomplete. Live-provider staging and production release remain unapproved.
+**Current status** — The owner accepted C1 and C1-R1 for MVP backend development after independent review. Business Verification remains implemented through B7.3, including the accepted owner-read consistency remediation. Frontend integration is incomplete. Staging and production deployment remain unapproved.
 
 ## Completed work
 
@@ -17,6 +17,7 @@ The [project context](../PROJECT_CONTEXT.md) describes the architecture and work
 | Business profiles | Registration creates the profile. Owners can retrieve and update it. |
 | YouTube integration | YouTube is the only enabled MVP social provider. OAuth initiation and callback, single-use state, PKCE, channel lookup, encrypted credentials, refresh, reconnect, account listing and local disconnect are implemented. |
 | Business Verification | Fixed V1 requirements, owner-authorized drafts, private PDFs and recovery, immutable submission snapshots, administrator review, audited approval or rejection, owner status and history. |
+| Campaigns | Active business owners can create multiple complete drafts, list and retrieve their campaigns across statuses, and replace draft fields with an expected version. See the [campaign API and transaction flows](api/campaigns.md). |
 
 ## Business Verification milestones
 
@@ -89,13 +90,57 @@ Current status and history include decision outcomes, remarks, timestamps and su
 - **Recovery.** Provide escalation and a reliable operator resolution path for persistently uncertain uploads. Reconcile already published documents against missing or changed provider objects. Review any snapshotless pending records before using historical data.
 - **Production.** Malware scanning and quarantine are unimplemented. Define monitoring and alerts, retention and deletion policy, backup and recovery procedures, access controls, secret rotation and production security checks. See the [document management backlog](architecture/business-verification-mvp-closure.md#deferred-backlog-and-production-readiness-requirements).
 
+## Campaigns and roadmap
+
+| Milestone or activity | Owner decision and current scope |
+| --- | --- |
+| Business Verification | Document management accepted through B6. B6.1 remains deferred and incomplete. B7.1–B7.3 are implemented with the accepted owner-read fix. B7.4 remains deferred. |
+| C1 — Campaign Foundation and Draft Management | **Accepted** for MVP backend development, including [V17](database/database-design.md#71-campaigns) and the four owner endpoints. |
+| C1-R1 — Campaign Security, Consistency and Regression Hardening | **Accepted**. The independent remediation review returned **PASS**. Final owner approval received. No mandatory production remediation remains. |
+| C1 documentation alignment | Current authorized activity, pending owner review. |
+| Git operations | Pending separate authorization and controlled by the owner. |
+| C2 | Not started. Scope awaits future discussion. |
+
+### Accepted C1-R1 verification baseline
+
+The independent review reconciled **66 Surefire class reports** from the isolated clean build. These are recorded results. Documentation alignment involved no new build or test execution.
+
+| Backend total | Passed | Failures | Errors | Skipped |
+| ---: | ---: | ---: | ---: | ---: |
+| 535 | 524 | 0 | 0 | 11 |
+
+All 11 skips were existing Instagram cases. All **61 campaign tests** passed, including **38 PostgreSQL 17-backed cases**. Those 38 include [14 concurrency cases](../backend/src/test/java/com/creatorcommerce/platform/campaign/integration/CampaignConcurrencyTest.java) and [4 real embedded HTTP cases](../backend/src/test/java/com/creatorcommerce/platform/campaign/integration/CampaignHttpTest.java) covering declared-length and chunked bodies.
+
+Both detail regressions reproduced mixed snapshots before the fix. Afterward, an in-flight GET retained the earlier state across deactivation or demotion and a campaign change. A new request returned 403. The listing test observed completed content and count queries on opposite sides of a committed insert. Lock tests checked the specific PostgreSQL holder and waiter PIDs.
+
+**Isolation prerequisite.** The recorded command below ran from `backend/` with synthetic process-local settings, live providers disabled and the default datasource explicitly routed to disposable PostgreSQL 17 Testcontainers database `c1_r1_regression`. The social refresh locking test used that isolated database. Confirm those safeguards before any repeat execution. The command alone does not establish isolation.
+
+```powershell
+.\mvnw.cmd --offline "-Dspring.datasource.driver-class-name=" clean verify
+```
+
+Clean compilation, verification and Spring Boot repackaging succeeded. Independent archive inspection of `creator-commerce-api-0.0.1-SNAPSHOT.jar` confirmed the launcher, both remediated classes and V17. Packaged application startup remains unverified. A runtime smoke test requires separate approval.
+
+### Owner-approved deferrals
+
+The owner deferred these non-blocking findings without starting C1-R2.
+
+| Finding | Severity | Deferred work |
+| --- | --- | --- |
+| C1-03 | Low | Rehearse [V17 lock acquisition](database/database-design.md#71-campaigns) at representative volume before deployment. |
+| R1-01 | Low | Isolate title overflow in the supplementary Unicode regression. Its replacement also overflows the description, so either field can cause rejection. No production validation defect was established. |
+| R1-02 | Informational | Add a dedicated regression for a request stream throwing `IOException`. |
+| R1-03 | Informational | Revisit SQL observation when changing persistence providers or generated statement formatting. |
+
+Campaign submission, moderation, publication and other lifecycle transitions, deletion, creator applications, invitations and frontend integration remain unimplemented. Partial drafts, autosave and POST idempotency are deferred. A retry after a lost create response may produce another draft. Platform-wide request limits, rate limiting and slow-client protection remain separate infrastructure work.
+
 ## Other unfinished work
 
 | Status | Scope |
 | --- | --- |
 | Partial | YouTube refresh logic exists. Automated refresh scheduling is absent. [Disconnect](api/social-accounts.md) removes local credentials and retains profile history. It does not revoke access at Google. |
-| Schema foundations | Creator portfolios, creator verification, campaigns and campaign applications, offers, collaborations, deliverables, disputes, reviews, payments, notifications and outbox processing lack complete workflows. Business Verification already writes evidence-access and decision audit events. |
-| Planned and unimplemented | Creator and campaign discovery, mutual acceptance of immutable final terms, aggregate campaign budget enforcement, Razorpay processing, versioned fee accounting and the frontend. |
+| Schema foundations | Creator portfolios, creator verification, campaign applications, offers, collaborations, deliverables, disputes, reviews, payments, notifications and outbox processing lack complete workflows. Business Verification already writes evidence-access and decision audit events. |
+| Planned and unimplemented | Creator and campaign discovery, negotiation and collaboration workflows, mutual acceptance of immutable final terms, budget reservations and aggregate commitment enforcement, Razorpay processing, versioned fee accounting and the frontend. |
 | Explicitly deferred | Instagram OAuth/API activation, platform fee activation, OCR, AI verification and automatic government registry checks. |
 
 ## Historical verification after the B7.3 owner-read fix · 23 December 2026
