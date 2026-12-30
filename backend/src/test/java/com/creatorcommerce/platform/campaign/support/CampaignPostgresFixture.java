@@ -177,6 +177,36 @@ public abstract class CampaignPostgresFixture {
                 .content("{\"decision\":\"APPROVED\"}")).andExpect(status().isCreated());
     }
 
+    protected static final String DISCOVERY = "/api/creator/campaigns";
+    protected User creator;
+    protected String creatorBearer;
+
+    protected void prepareCreator() {
+        creator = user(UserRole.CREATOR);
+        db.update("insert into creator_profiles(user_id,username) values (?,?)",
+                creator.getId(), "creator" + UUID.randomUUID().toString().replace("-", ""));
+        creatorBearer = auth(creator);
+    }
+
+    protected JsonNode discover(String suffix) throws Exception {
+        return data(mvc.perform(get(DISCOVERY + suffix).header("Authorization", creatorBearer)), 200);
+    }
+
+    protected UUID publishedDraft() throws Exception {
+        UUID id = readyDraft();
+        publish(id, 0).andExpect(status().isOk());
+        return id;
+    }
+
+    protected UUID historicalCampaign(LocalDate end) {
+        return db.queryForObject("""
+                insert into campaigns(business_profile_id, category_id, category, title, description,
+                    budget_minor, currency, max_creators, start_date, end_date, status, published_at)
+                values (?, ?, 'private-legacy', 'Launch', 'Video', 5000000, 'INR', 5, ?, ?, 'PUBLISHED', now())
+                returning id
+                """, UUID.class, profile, category, end.minusDays(7), end);
+    }
+
     protected UUID draft() throws Exception {
         return UUID.fromString(data(create(form()), 201).path("id").stringValue());
     }

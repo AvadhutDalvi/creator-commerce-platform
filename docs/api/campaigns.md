@@ -1,8 +1,8 @@
-# Business Campaigns API
+# Campaigns API
 
-The [accepted campaign backend](../development-status.md#campaigns-and-roadmap) supports draft management and owner reads (C1 and C1-R1) and direct publication (C2). Administrators approve Business Verification applications. Individual campaigns do not require administrator approval.
+The [accepted campaign backend](../development-status.md#campaigns-and-roadmap) supports owner draft management and reads (C1 and C1-R1), direct publication (C2) and [creator discovery](#creator-campaign-discovery) (C3). Administrators approve Business Verification applications. Individual campaigns do not require administrator approval.
 
-Send `Authorization: Bearer <JWT>` on every request. The server requires the `BUSINESS_OWNER` role, reloads the account and derives the business profile from the authenticated user. Ownership is immutable.
+Send `Authorization: Bearer <JWT>` on every request. The five business routes require `BUSINESS_OWNER`. The two discovery routes require `CREATOR`. Both paths reload the persisted account.
 
 | Method | Path | Success | Response data |
 | --- | --- | --- | --- |
@@ -11,8 +11,10 @@ Send `Authorization: Bearer <JWT>` on every request. The server requires the `BU
 | GET | `/api/business/campaigns/{campaignId}` | 200 | Owned campaign detail |
 | PUT | `/api/business/campaigns/{campaignId}` | 200 | Updated draft detail |
 | POST | `/api/business/campaigns/{campaignId}/publish` | 200 | Published campaign detail |
+| GET | `/api/creator/campaigns` | 200 | Page of discoverable campaign summaries |
+| GET | `/api/creator/campaigns/{campaignId}` | 200 | Discoverable campaign detail |
 
-Use a campaign UUID for `{campaignId}`. Both GET operations include all persisted statuses, even when a category has since become inactive. Only `DRAFT` is editable. See the [persisted statuses and V17 schema](../database/database-design.md#71-campaigns).
+Use a campaign UUID for `{campaignId}`. For business requests, the backend derives the business profile from the authenticated user. Ownership is immutable. Both owner GET operations include all persisted statuses, even when a category has since become inactive. Only `DRAFT` is editable. See the [persisted statuses and V17 schema](../database/database-design.md#71-campaigns).
 
 ## Eligibility
 
@@ -144,7 +146,7 @@ Repeated publication returns 409 even with the latest version. After an uncertai
 
 ## Responses and pagination
 
-The `ApiResponse` envelope has `success` (boolean), `message` (string), `data` (operation result or null on error) and `timestamp` (instant).
+The following fields, pagination and errors apply to the **business-owner endpoints**. The `ApiResponse` envelope has `success` (boolean), `message` (string), `data` (operation result or null on error) and `timestamp` (instant).
 
 - **Detail** returns `id` (UUID), `title`, `description`, `category`, `budgetMinor`, `currency`, `maxCreators`, `startDate`, `endDate`, `status`, `version`, `createdAt`, `updatedAt` and nullable `publishedAt`. Campaign timestamps include an offset. The nested `category` contains `id` (UUID), `name`, `slug` and `active` (boolean).
 - **Page** returns `items` (array of summaries), `page`, `size`, `totalElements` and `totalPages`. Each summary contains the detail fields except `description` and `publishedAt`. An empty page has `items: []`.
@@ -164,7 +166,7 @@ The `ApiResponse` envelope has `success` (boolean), `message` (string), `data` (
 
 ## Request handling and transactions
 
-The [campaign module](../../backend/src/main/java/com/creatorcommerce/platform/campaign/) runs inside the Spring Boot modular monolith. JWT authentication and role authorization precede the controller's body read. For draft creation, replacement and publication, `BusinessCampaignController` rejects a declared length over **65,536 bytes** before opening the stream. It independently reads at most **65,537 bytes** to detect overflow, including unknown-length and chunked bodies. Exactly 65,536 bytes are allowed. Overflow returns 413 in the API envelope before JSON parsing or mutation. This application limit leaves proxy limits, network buffering, connection draining, rate limiting and slow-client protection to infrastructure.
+**Business-owner path.** The [campaign module](../../backend/src/main/java/com/creatorcommerce/platform/campaign/) runs inside the Spring Boot modular monolith. JWT authentication and role authorization precede the controller's body read. For draft creation, replacement and publication, `BusinessCampaignController` rejects a declared length over **65,536 bytes** before opening the stream. It independently reads at most **65,537 bytes** to detect overflow, including unknown-length and chunked bodies. Exactly 65,536 bytes are allowed. Overflow returns 413 in the API envelope before JSON parsing or mutation. This application limit leaves proxy limits, network buffering, connection draining, rate limiting and slow-client protection to infrastructure.
 
 The create, update and publication request DTOs parse and validate the complete body before the write transaction. `CampaignActorResolver` checks the principal UUID and authority, reloads the active business owner through the identity module and resolves the associated business profile. `CampaignRepository` scopes reads and write locks to that profile. `CampaignMapper` builds detail and summary DTOs within the transaction.
 
@@ -174,3 +176,180 @@ The create, update and publication request DTOs parse and validate the complete 
 4. **Publish.** After bounded parsing of `PublishCampaignRequest`, `CampaignPublicationService` uses an ordinary read-write transaction (verified with PostgreSQL `READ COMMITTED`). It resolves the owner, write-locks and refreshes the owned campaign, refreshes the account and profile under shared locks and rechecks ownership. It queries approval without locking verification rows. An unverified owner gets 404 for a foreign campaign and 403 for their own. Draft state, publication timestamp, expected version and increment capacity are checked before content.
 
    **Publication commit.** `CampaignCategoryGuard` takes a compatible shared lock, refreshes the category and checks activity. The service validates saved fields before `CampaignPublicationTime` evaluates the India date. `Campaign.publish` performs the transition. Hibernate flushes the campaign, then `CampaignPublicationAudit` writes the [mandatory V7 event](../database/database-design.md#112-audit_events). The service maps the detail before commit. An audit failure rolls back publication.
+
+## Creator campaign discovery
+
+Both GETs use singular `/api/creator/`. The public profile lookup under `/api/creators/` is a separate route. Discovery is authenticated and read-only.
+
+**Who can browse.** The JWT must establish `CREATOR` authority and a valid principal UUID. `CampaignCreatorResolver` rechecks that the user exists, remains active, still has role `CREATOR` and has a creator profile. A stale role claim cannot grant access. Creator Verification, YouTube or Instagram connections, assigned categories, optional profile fields and social statistics are unnecessary.
+
+**What appears.** Listing, matching count and detail share the same [database visibility rules](../database/database-design.md#creator-discovery-reads). Only `PUBLISHED` campaigns with a publication timestamp qualify. Drafts and historical `SUBMITTED_FOR_REVIEW`, `NEEDS_CHANGES`, `PAUSED` and `CLOSED` campaigns stay hidden.
+
+- The owning profile must resolve to an active `BUSINESS_OWNER`. Any approved `BUSINESS` application matching both profile and owner UUIDs qualifies, even after a later rejection. Creator approvals and other businesses’ approvals do not count. Subsequent snapshots hide campaigns after deactivation or demotion. Reactivation can restore eligibility.
+- The authoritative category must exist. Unlike draft creation, replacement and publication, discovery allows an inactive category and returns its current `active` flag. The legacy label has no effect. A missing or whitespace-only business name excludes the campaign. Valid names are returned as stored, without a personal-name or contact fallback.
+- Stored title and description must already satisfy C1 trimming and length rules (1–200 and 1–5,000 Unicode code points respectively). INR budget must be 1–1,000,000,000 paise and capacity 1–100. Invalid historical content is excluded before pagination and counting, without repair.
+- Dates must fall in years 0001–9999 with end on or after start. Future starts are visible immediately. Work in progress remains visible through the end date in `Asia/Kolkata`. Expired campaigns disappear without automatic closure or changes to campaign, verification or audit data.
+
+### List discoverable campaigns
+
+```http
+GET /api/creator/campaigns
+GET /api/creator/campaigns?page=0&size=20
+GET /api/creator/campaigns?page=0&size=20&categoryId=8c46f18d-dfc6-4383-b290-b930b55666c5&search=product
+```
+
+| Optional parameter | Default | Constraints |
+| --- | --- | --- |
+| `page` | 0 | Nonnegative ASCII decimal integer |
+| `size` | 20 | ASCII decimal integer from 1 to 50 |
+| `categoryId` | Absent | Canonical UUID, either letter case. An unknown UUID matches nothing. An inactive category may match. |
+| `search` | Absent | Up to 200 normalized Unicode code points |
+
+Supply each parameter at most once. Repeated parameter names, even with identical values, unknown parameters and blank category or pagination values return 400. For `page` and `size`, leading zeros are valid. Signs, whitespace, fractions, scientific notation, non-ASCII digits and integer overflow are invalid. The server widens the multiplication before checking **page × size ≤ 10,000**. Page 200 at size 50 is valid and page 201 at size 50 is invalid. The bound limits the starting offset. Matching totals can exceed 10,000.
+
+Search matches a case-insensitive **literal substring of the title**. C1 edge whitespace is removed first. Empty normalized input disables search. Ordinary internal spaces are preserved. The parser rejects unpaired surrogates and remaining ISO controls (U+0000–001F and U+007F–009F), including embedded NUL. The servlet container may reject malformed transport input earlier.
+
+PostgreSQL applies `strpos(lower(c.title), lower(?::text)) > 0` with a bound search value. Percent, underscore, backslash and quotes are literal. Matching follows database lowercase and collation behavior, without accent folding, Unicode normalization or universal case folding. Description, business name and legacy category text are excluded. Both filters must match when supplied together.
+
+```sql
+ORDER BY c.published_at DESC, c.id DESC
+```
+
+Publication time comes first and UUID breaks ties. Ordering is deterministic within a request. Catalog changes may shift results between requests. A valid page beyond the results returns 200 with empty `items`, the requested page and size, and the actual matching totals.
+
+**Listing success · HTTP 200.** The following examples use the campaign from the publication example.
+
+```json
+{
+  "success": true,
+  "message": "Campaigns retrieved",
+  "data": {
+    "items": [
+      {
+        "id": "2d326421-54bc-454d-8b17-e611b944c389",
+        "title": "Product launch",
+        "businessName": "Example Technologies",
+        "category": {
+          "id": "8c46f18d-dfc6-4383-b290-b930b55666c5",
+          "name": "Technology",
+          "slug": "technology",
+          "active": true
+        },
+        "budgetMinor": 5000000,
+        "currency": "INR",
+        "maxCreators": 5,
+        "startDate": "2027-02-01",
+        "endDate": "2027-02-28",
+        "publishedAt": "2027-01-31T18:30:00.123456Z"
+      }
+    ],
+    "page": 0,
+    "size": 20,
+    "totalElements": 1,
+    "totalPages": 1
+  },
+  "timestamp": "2027-02-01T09:00:00Z"
+}
+```
+
+**No matches · HTTP 200**
+
+```json
+{
+  "success": true,
+  "message": "Campaigns retrieved",
+  "data": {
+    "items": [],
+    "page": 0,
+    "size": 20,
+    "totalElements": 0,
+    "totalPages": 0
+  },
+  "timestamp": "2027-02-01T09:00:00Z"
+}
+```
+
+### Retrieve a discoverable campaign
+
+```http
+GET /api/creator/campaigns/2d326421-54bc-454d-8b17-e611b944c389
+```
+
+Use a canonical campaign UUID. Detail accepts no application-defined query parameters.
+
+**Detail success · HTTP 200**
+
+```json
+{
+  "success": true,
+  "message": "Campaign retrieved",
+  "data": {
+    "id": "2d326421-54bc-454d-8b17-e611b944c389",
+    "title": "Product launch",
+    "businessName": "Example Technologies",
+    "category": {
+      "id": "8c46f18d-dfc6-4383-b290-b930b55666c5",
+      "name": "Technology",
+      "slug": "technology",
+      "active": true
+    },
+    "budgetMinor": 5000000,
+    "currency": "INR",
+    "maxCreators": 5,
+    "startDate": "2027-02-01",
+    "endDate": "2027-02-28",
+    "publishedAt": "2027-01-31T18:30:00.123456Z",
+    "description": "Create a product demonstration video."
+  },
+  "timestamp": "2027-02-01T09:00:00Z"
+}
+```
+
+**Unavailable campaign · HTTP 404**
+
+```json
+{
+  "success": false,
+  "message": "Campaign not found",
+  "data": null,
+  "timestamp": "2027-02-01T09:00:00Z"
+}
+```
+
+### Creator response fields and privacy
+
+The `ApiResponse` envelope contains `success`, `message`, `data` and `timestamp`. Listing returns `Campaigns retrieved` and detail returns `Campaign retrieved`.
+
+| Data | Exact fields |
+| --- | --- |
+| Page | `items`, `page`, `size`, `totalElements`, `totalPages` |
+| Summary | `id`, `title`, `businessName`, `category`, `budgetMinor`, `currency`, `maxCreators`, `startDate`, `endDate`, `publishedAt` |
+| Detail | All summary fields plus `description` |
+| Category | `id`, `name`, `slug`, `active` |
+
+`budgetMinor` is the complete campaign budget in paise. `maxCreators` is configured capacity. Neither guarantees individual compensation or indicates remaining positions.
+
+The DTOs omit owner, business-profile and creator identifiers, private contacts, verification data and evidence, social credentials, version, internal ownership, historical category text, creation and modification timestamps and audit metadata. Business-authored text can itself contain sensitive information. Field selection provides no content moderation.
+
+### Creator HTTP results and caching
+
+| HTTP | Meaning |
+| --- | --- |
+| 200 | Successful listing or detail |
+| 400 | Invalid parameters, search, pagination or UUID |
+| 401 | Missing, invalid or expired authentication |
+| 403 | Unauthorized role or ineligible persisted account |
+| 404 | Missing creator profile or unavailable campaign. Eligible creators receive `Campaign not found` for both nonexistent and hidden campaigns, without eligibility details. |
+| 500 | Sanitized unexpected failure |
+
+Both successful GETs explicitly set the following header.
+
+```http
+Cache-Control: private, no-store, max-age=0
+```
+
+Errors rely on existing Spring Security defaults. Embedded HTTP checks observed `no-store` on the exercised errors.
+
+### Discovery transaction
+
+After method authorization and parsing, `CampaignDiscoveryService` checks persisted eligibility, captures one India business date, queries the catalog and maps DTOs in a read-only PostgreSQL `REPEATABLE_READ` transaction. Content and count use the same snapshot, date and filters. A request in flight can finish on its earlier view after a concurrent commit. A fresh request sees changes committed before its snapshot.

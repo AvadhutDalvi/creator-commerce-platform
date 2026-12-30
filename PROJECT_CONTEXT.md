@@ -1,14 +1,14 @@
 # Creator Commerce Platform (InfluenceBridge)
 
-InfluenceBridge connects businesses with content creators. The intended marketplace lets businesses publish campaigns, creators discover and apply for work, and both parties negotiate terms, manage deliverables and settle payments. The backend implements accounts, profiles, YouTube connections, business verification through manual administrator approval or rejection (B7.3), owner-managed campaign drafts (C1 and C1-R1) and direct publication by verified businesses (C2).
+InfluenceBridge connects businesses with creators. The backend supports registration and onboarding, creator and business profiles, shared categories, YouTube OAuth, Business Verification through manual administrator decisions (B7.3), owner-managed campaign drafts (C1 and C1-R1), direct publication by verified businesses (C2) and creator campaign discovery (C3).
 
 **Onboarding baseline · 14 December 2026** — `develop` at `a653f56` (`merge: add business verification foundation and APIs`). The locally recorded `origin/develop` matched HEAD during onboarding. No fresh remote check was performed.
 
 **Historical decision · 17 December 2026** — The owner [accepted document management through B6](docs/architecture/business-verification-mvp-closure.md) for MVP development. B6.1 live REST-to-Cloudinary verification remains deferred and incomplete.
 
-**Current readiness** — Business Verification through B7.3 includes the accepted owner-read consistency fix. C1 — Campaign Foundation and Draft Management and C1-R1 — Campaign Security, Consistency and Regression Hardening were accepted and merged through PR #9. The C1-R1 independent review returned **PASS**. The owner accepted C2 — Direct Campaign Publication for MVP backend development after independent review (**PASS WITH CONCERNS**). No mandatory production remediation was identified. The owner deferred [all eight findings](docs/development-status.md#c2-independent-review-findings).
+**Integrated into `develop`** — Business Verification through B7.3 includes the accepted owner-read consistency fix. C1 and C1-R1 were accepted and merged through PR #9. The independent C1-R1 review returned **PASS**. C2 was accepted and merged through PR #10 after a **PASS WITH CONCERNS** review. The owner deferred [all eight C2 findings](docs/development-status.md#c2-independent-review-findings). See [recorded integration references](docs/development-status.md#campaigns-and-roadmap).
 
-**Current checkpoint** — C2 documentation alignment is complete and awaits owner review. C2 Git operations require separate owner authorization. C3 — Creator Campaign Discovery is proposed. Its scope is undecided and work has not started. Frontend integration remains incomplete. Packaged startup, staging, production deployment and release readiness remain unverified.
+**Current checkpoint** — The owner formally accepted C3 — Creator Campaign Discovery and its **PASS WITH CONCERNS** review for MVP backend development. No mandatory production remediation was identified. All eight [C3 findings](docs/development-status.md#c3-independent-review-findings) have owner-approved dispositions. Documentation alignment is complete and awaits owner approval. C3 Git verification and integration remain with the owner. C4 — Campaign Applications and Applicant Management is proposed and has not started. Frontend integration remains incomplete. Packaged startup, staging, deployment and release readiness remain unverified.
 
 ## Where to start
 
@@ -29,7 +29,7 @@ The backend is a modular monolith built with Java 25, Spring Boot 4.1.2, Spring 
 | `category` | Active category listing |
 | `social` | YouTube OAuth, channel identity, encrypted credentials, refresh, listing and local disconnect |
 | `businessverification` | Owner authorization, requirements, drafts, private PDFs and recovery, submission snapshots, administrator review and decisions, owner status and history |
-| `campaign` | Complete-form draft creation, owner-scoped listing and detail retrieval across statuses, version-checked draft replacement and audited direct publication. See the [campaign API](docs/api/campaigns.md). |
+| `campaign` | Complete-form draft creation, owner-scoped listing and detail retrieval across statuses, version-checked draft replacement and audited direct publication for owners. Separate read-only listing and detail for eligible creators. See the [campaign API](docs/api/campaigns.md). |
 | `common` | API response envelope, exception handling and application health |
 
 Controllers validate requests and delegate business rules to services. Services define transaction boundaries, use repositories for persistence and map results to DTOs. Keep controllers thin, use Bean Validation and route domain errors through the shared exception handler.
@@ -44,7 +44,7 @@ Derive ownership from the principal. For sensitive actions, reload the persisted
 
 The repository contains Flyway migrations V1–V17. V13 provisions the initial checklist, V14 tracks document history and upload operations, V15 seals submission evidence and V16 links decisions to submissions. [V17](docs/database/database-design.md#71-campaigns) links campaigns to the shared category master, backfills only unambiguous matches and preserves historical labels. It adds a nonnegative optimistic version starting at zero, prevents owner reassignment and indexes owner listings.
 
-C2 reuses V3 campaign status and publication time, V17 ownership, category and version protections, and the [V7 audit table](docs/database/database-design.md#112-audit_events). V1–V17 are unchanged. There is no V18.
+C2 reuses V3 campaign status and publication time, V17 ownership, category and version protections, and the [V7 audit table](docs/database/database-design.md#112-audit_events). C3 reads these existing relationships without a new table, column, index, extension or migration. Flyway V1–V17 remain the implemented schema. There is no V18.
 
 Migration files describe the intended schema. Verify the applied versions separately for each environment. Preserve applied migrations and add new ones for changes. Hibernate validates mappings with `ddl-auto=validate` and Open Session in View is disabled. Load relationships within transactions, lock competing writes explicitly and protect invariants with database constraints.
 
@@ -61,6 +61,15 @@ Detail and listing use read-only `REPEATABLE_READ` transactions. Each GET uses o
 3. The service checks draft status, null publication time, expected version and increment capacity. The shared `CampaignCategoryGuard` locks and refreshes the category and requires it to be active. The service revalidates saved fields without normalizing historical text.
 4. After locking, `CampaignPublicationTime` samples one UTC instant at microsecond precision. The start must be today or later in `Asia/Kolkata`. `Campaign.publish` changes `DRAFT` to `PUBLISHED` immediately, even for future work dates.
 5. Hibernate flushes the single version increment. `CampaignPublicationAudit` records the transition in the same transaction. The service maps the response before commit. Audit failure rolls back publication. Published campaigns remain readable and cannot be edited.
+
+### Creator campaign discovery
+
+Within `campaign`, `CreatorCampaignController` authorizes and parses the [two creator GETs](docs/api/campaigns.md#creator-campaign-discovery) under singular `/api/creator/`. Public profile lookup uses plural `/api/creators/`. The owner controller and write services remain separate.
+
+1. `CampaignDiscoveryService` opens one read-only PostgreSQL `REPEATABLE_READ` transaction. `CampaignCreatorResolver` requires an authenticated JWT, `CREATOR` authority and a valid principal UUID. Existing JPA repositories check the persisted account still exists, is active, has role `CREATOR` and has a creator profile. No creator approval, social connection, categories, optional fields or metrics are required.
+2. The service captures one India date via `CampaignPublicationTime.businessDate()`. `CampaignDiscoveryRepository` uses parameterized `JdbcTemplate` projections and maps creator DTOs within the same snapshot. Listing and count share filters. Detail adds a campaign UUID to the same [visibility rules](docs/database/database-design.md#creator-discovery-reads). A later request can see changes committed during an earlier read.
+3. Only canonical, eligible `PUBLISHED` campaigns with a publication time, a shared category and a nonblank business name qualify. Each request checks the active owning `BUSINESS_OWNER` and any approved `BUSINESS` application matching both profile and owner. A later rejection does not cancel an earlier approval. Deactivation or demotion hides campaigns on subsequent snapshots. Reactivation can restore visibility.
+4. Future starts are visible immediately. Inactive categories remain eligible. The end date is inclusive in `Asia/Kolkata`. Expiry changes visibility without changing campaign, verification or audit records. Creators see the full budget in paise and configured capacity. Successful reads are private and use `no-store`.
 
 ## Business Verification MVP
 
@@ -87,14 +96,16 @@ On the current-status API, `canCreateDraft` reports business eligibility. `check
 ## Other product decisions and limits
 
 - **Implemented integration.** YouTube is the only enabled MVP social provider. Preserve its OAuth flow and tests. [Social accounts](docs/api/social-accounts.md) explains listing and local disconnect. Instagram integration is deferred.
-- **Unimplemented marketplace workflows.** Creator campaign discovery, applications, selection and ranking, communication and invitations, negotiations, collaboration, deliverables, budget reservations, aggregate commitment enforcement, payment processing and settlement remain future work. Campaign reporting, moderation, pause, closure, deletion and republication are outside C2.
+- **Unimplemented marketplace workflows.** Campaign applications, selection and ranking, communication and invitations, negotiations, collaboration, deliverables, budget reservations, aggregate commitment enforcement, payment processing and settlement remain future work. Campaign reporting, moderation, pause, closure, deletion and republication are outside the accepted scope.
 - **Campaign limitations.** Draft creation idempotency is deferred, so retries can create separate drafts. Platform-wide request limits, rate limiting and slow-client protection remain separate deployment work. [Owner-approved deferrals](docs/development-status.md#owner-approved-deferrals) cover V17 lock contention and deployment rehearsal (C1-03), Unicode title-overflow test precision (R1-01), a missing stream `IOException` regression (R1-02) and SQL observation tied to generated formatting (R1-03).
 - **Approved marketplace rules.** Offers and counteroffers must create immutable versions. Confirmation requires both parties to accept the same final version. Campaign budgets must have a hard cap.
 - **Deferred work.** Platform fees remain inactive for the MVP. Future accounting must support configurable, versioned fee policies, gross amounts, fees, creator net amounts, refunds and adjustments. OCR, AI verification and automated registry checks are outside the initial MVP.
 
 ## Testing conventions
 
-**Accepted C2 baseline** — [Isolated clean verification](docs/development-status.md#accepted-c2-verification-baseline) recorded 589 tests across 70 suites, 578 passed, zero failures or errors and 11 existing Instagram skips. All 115 campaign cases passed, including 87 PostgreSQL 17 cases covering 29 concurrency and 6 embedded HTTP cases. Independent artifact inspection succeeded. Investigate the deferred Business Verification pool lifecycle issue before release-readiness verification.
+**Accepted C3 baseline** — The [independently reconciled verification](docs/development-status.md#accepted-c3-verification-baseline) covers 75 suites and 641 tests, with 630 passes, zero failures or errors and 11 existing Instagram skips. All 167 campaign cases passed, including 132 PostgreSQL 17 cases, 39 concurrency cases and 7 embedded HTTP cases. Repackaging and archive checks succeeded. The original C2 testcase inventory and pre-C3 filesystem fingerprints were lost. Final inventories cannot establish complete historical preservation. Review the exact source changes, tests and migrations before integration (C3-01 and C3-02).
+
+**Historical accepted C2 baseline** — [Isolated clean verification](docs/development-status.md#accepted-c2-verification-baseline) recorded 589 tests across 70 suites, 578 passed, zero failures or errors and 11 existing Instagram skips. All 115 campaign cases passed, including 87 PostgreSQL 17 cases covering 29 concurrency and 6 embedded HTTP cases. Independent artifact inspection succeeded. Investigate the deferred Business Verification pool lifecycle issue before release-readiness verification.
 
 **Historical accepted C1-R1 baseline** — [Isolated clean Maven verification](docs/development-status.md#accepted-c1-r1-verification-baseline) succeeded with 535 backend tests, 524 passed, zero failures or errors and 11 existing Instagram skips. All 61 campaign tests passed, including 38 PostgreSQL 17-backed cases covering 14 concurrency and 4 embedded HTTP cases. Spring Boot packaging and independent archive inspection succeeded. Packaged startup remains unverified pending a separately approved smoke test.
 

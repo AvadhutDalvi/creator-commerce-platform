@@ -28,6 +28,14 @@ class CampaignPublicationTimeTest {
         }
     }
 
+    @Test
+    void discoveryDateChangesExactlyAtIndiaMidnight() {
+        var midnight = Instant.parse("2030-01-01T18:30:00Z");
+        assertEquals(LocalDate.of(2030, 1, 1), at(midnight.minusNanos(1)).businessDate());
+        assertEquals(LocalDate.of(2030, 1, 2), at(midnight).businessDate());
+        assertEquals(LocalDate.of(2030, 1, 2), at(midnight.plusNanos(1)).businessDate());
+    }
+
     private CampaignPublicationTime at(Instant instant) {
         return new CampaignPublicationTime(Clock.fixed(instant, ZoneId.of("Pacific/Auckland")));
     }
