@@ -6,7 +6,7 @@ The [project context](../PROJECT_CONTEXT.md) describes the architecture and work
 
 **Historical decision · 17 December 2026** — The owner [accepted the Business Verification document management backend through B6](architecture/business-verification-mvp-closure.md) for MVP development. B6.1 remains deferred and incomplete.
 
-**Current status** — The owner formally accepted C3 — Creator Campaign Discovery for MVP backend development and the independent **PASS WITH CONCERNS** verdict. No mandatory production remediation was identified. The owner approved [all eight dispositions](#c3-independent-review-findings). Business Verification through B7.3 includes the owner-read consistency fix. Administrators approve businesses, and eligible owners publish individual campaigns directly. Frontend integration remains incomplete. Staging and production deployment remain unapproved.
+**Current status** — Business Verification through B7.3 includes the accepted owner-read consistency fix. Administrators approve businesses and eligible owners publish campaigns directly. C1 through C3 are integrated. The owner formally accepted C4 and C4-R1 for MVP backend development. C4-01 is closed. Documentation alignment is complete, pending owner review. Git integration is pending. Frontend integration remains incomplete. Staging and production deployment remain unapproved.
 
 ## Completed work
 
@@ -17,7 +17,7 @@ The [project context](../PROJECT_CONTEXT.md) describes the architecture and work
 | Business profiles | Registration creates the profile. Owners can retrieve and update it. |
 | YouTube integration | YouTube is the only enabled MVP social provider. OAuth initiation and callback, single-use state, PKCE, channel lookup, encrypted credentials, refresh, reconnect, account listing and local disconnect are implemented. |
 | Business Verification | Fixed V1 requirements, owner-authorized drafts, private PDFs and recovery, immutable submission snapshots, administrator review, audited approval or rejection, owner status and history. |
-| Campaigns | Active business owners can create multiple complete drafts, list and retrieve their campaigns across statuses, and replace draft fields with an expected version. Verified, eligible owners can publish directly with a mandatory audit event. Active creators with a profile can browse, filter and search eligible published campaigns and retrieve private, read-only detail responses. See the [campaign API and transaction flows](api/campaigns.md). |
+| Campaigns | Active business owners can create multiple complete drafts, list and retrieve their campaigns across statuses, and replace draft fields with an expected version. Verified, eligible owners can publish directly with a mandatory audit event. Active creators with a profile can browse, filter and search eligible published campaigns and retrieve private, read-only detail responses. Eligible creators can apply once per campaign and read their history. Owners can list and inspect applicants on their campaigns. See the [campaign API and transaction flows](api/campaigns.md). |
 
 ## Business Verification milestones
 
@@ -100,11 +100,56 @@ Current status and history include decision outcomes, remarks, timestamps and su
 | C1 integration | C1 and C1-R1 merged through PR #9. Recorded `develop` merge commit `493f4583e085bd90da0ec47f6b255bcb0e1dde3a`. |
 | C2 — Direct Campaign Publication | **Accepted**. The owner accepted the independent **PASS WITH CONCERNS** verdict and deferred all eight findings. No mandatory production remediation was identified. |
 | C2 integration | Documentation approved. Merged into `develop` through PR #10. Feature commit `0cd7c5821345b341c2f32a2ee2d6685b3a23bf76`, merge commit `09d6af1d2604f775baa4ad3fa21a0d373db3ce28`. |
-| C3 — Creator Campaign Discovery | **Formally accepted**. Documentation alignment is complete and awaits owner approval. Owner-controlled Git verification and integration are pending. |
-| C4 — Campaign Applications and Applicant Management | Proposed, not started. Scope and implementation require separate approval. |
+| C3 — Creator Campaign Discovery | Accepted with [eight dispositions](#c3-independent-review-findings). The owner confirmed C3 integration into `develop` through PR #11, feature `241e5ab0cfd77e8fa379edb441290d2e1365eca6`, merge `9537e8fd09b6d5649e0571d400f6e93fe63cffb3`. |
+| C4 — Campaign Applications and Applicant Management | Formally accepted. One application per creator profile and campaign, initially `PENDING`, with an optional message, plus four private historical reads. |
+| C4-R1 — Strict UTF-8 Request Validation | Formally accepted after independent PASS. C4-01 closed. |
+| C5 | No scope authorized or work started. |
 | Later marketplace work | Creator selection and negotiation, collaboration and deliverables, and payments remain future work. |
 
-The integration references above come from earlier owner verification and independent remote inspection. This documentation update made no Git checks.
+Git references reflect historical evidence. The latest checkpoint comes from the owner. No Git check was performed for this alignment.
+
+### Accepted C4-R1 verification baseline
+
+The initial C4 review required correction of malformed UTF-8 handling. The final independent verdict was **PASS — C4-01 CLOSED, READY FOR OWNER ACCEPTANCE**. The owner subsequently accepted both milestones. No new actionable finding or mandatory production, regression or evidence remediation remains.
+
+| Historical metric | Accepted C3 | Initial C4 | Accepted C4-R1 |
+| --- | ---: | ---: | ---: |
+| Surefire class reports | 75 | 81 | 81 |
+| Backend testcases | 641 | 675 | 694 |
+| Passed | 630 | 664 | 683 |
+| Failures | 0 | 0 | 0 |
+| Errors | 0 | 0 | 0 |
+| Existing Instagram skips | 11 | 11 | 11 |
+| Campaign passes | 167 | 201 | 220 |
+| PostgreSQL campaign cases | 132 | 161 | 163 |
+| Campaign concurrency cases | 39 | 52 | 52 |
+| Embedded campaign HTTP cases | 7 | 9 | 11 |
+
+Campaign subsets overlap. C4 added 34 passing identities. C4-R1 retained all 675 C4 identities and outcomes and added 17 raw-byte controller cases and two embedded HTTP cases (19 additional passes, 53 combined since C3). Fixed-length and chunked reproductions returned 201 before the fix and 400 afterward, with no relevant application or submission audit persisted on rejection. Final focused regression passed 231 cases with zero failures, errors or skips.
+
+Historical successful full verification from `backend/` used offline dependencies, synthetic process-local settings, disabled live integrations and disposable PostgreSQL 17 at `jdbc:tc:postgresql:17-alpine:///c4_r1_regression`. The command alone does not configure isolation.
+
+```powershell
+.\mvnw.cmd --offline "-Dspring.datasource.driver-class-name=" clean verify
+```
+
+**Migration evidence.** Fresh and V17-to-V18 upgrade tests on disposable PostgreSQL 17 covered [paired nullable compensation](database/database-design.md#72-applications), preserving historical compensation, a 5,000-character message and linked collaboration data. V1–V17 stayed unchanged. V18 is the latest migration. Persistent-environment locking and deployment rehearsal remain unverified.
+
+**Retained evidence.** Independent review verified hashes of six original artifacts in `D:\SpringBoot\influencebridge-audit-evidence\C4\` and eight mandatory plus six additional execution artifacts in `D:\SpringBoot\influencebridge-audit-evidence\C4-R1\`. These owner-local directories are outside Git. Original and final testcase identities were reconciled. Three remediation edits fell within the combined 28 implementation paths (19 additions, nine modifications, no deletions). Six documentation edits are separate.
+
+Spring Boot repackaging succeeded. Review matched 29 affected compiled classes against packaged entries and all 18 migrations against packaged SQL by hash. Independent inspection confirmed the updated decoding instructions in packaged `CreateCampaignApplicationRequest.class`. This evidence covers inspected entries only. Full source-to-binary provenance and packaged startup remain unverified.
+
+### C4 independent review findings
+
+| Finding | Severity | Owner disposition |
+| --- | --- | --- |
+| C4-01 — Malformed UTF-8 decoding | Medium | **Closed** after C4-R1 and independent PASS. [Strict decoding](api/campaigns.md#campaign-applications) precedes JSON parsing. |
+| C4-02 — Historical presentation regression coverage | Low | **Deferred.** Isolate applicant demotion and assert exact totals when display values become unavailable. |
+| C4-03 — Limited query-count instrumentation | Low | **Deferred.** Observed JDBC calls provide bounded evidence. Measure broader access paths and representative loads before optimizing or adding application indexes. |
+| C4-04 — Focused-run and lifecycle evidence retention | Low | **Recorded.** Original sanitized focused evidence survives, original raw focused reports remain unavailable. Improved C4-R1 retention applies only to new runs and leaves C3-01 and C3-02 intact. |
+| C4-05 — Original compliance numbering discrepancy | Informational | **Recorded.** Independent review reconciled the original approved identifiers. |
+
+**C2-01 during C4-R1.** The focused run recorded 14 pool starts and 14 shutdown completions with zero validation warnings or refusals. The full run recorded 31 starts and 20 shutdown completions in retained console evidence, including independently confirmed campaign pools 16–27. The full run had 62 validation warnings in XML and 70 in console output, overlapping observations with 12 connection refusals. Seven earlier Business Verification contexts accounted for the warnings. No new campaign-specific datasource defect or associated failed campaign transaction was established. The precise lifecycle cause remains unproven. [C2-01](#c2-independent-review-findings) remains open for separate investigation before release-readiness verification.
 
 ### Accepted C3 verification baseline
 
@@ -154,7 +199,7 @@ The execution record describes offline Maven dependencies, synthetic process-loc
 
 These measurements cover the instrumented prepared statements and exclude diagnostic SQL. They establish neither exhaustive JDBC coverage nor production latency (C3-03, C3-08).
 
-**Packaging.** Spring Boot repackaging succeeded. The independent review matched all nine affected packaged class hashes to compiled classes and all 17 packaged Flyway migration hashes to current V1–V17 source. V18 was absent. This comparison cannot prove migration preservation against original C2 bytes. Packaged startup remains unverified. Deployment readiness is outside acceptance.
+**Packaging.** Spring Boot repackaging succeeded. The independent review matched all nine affected packaged class hashes to compiled classes and all 17 packaged Flyway migration hashes to then-current V1–V17 source. V18 was absent at C3. This comparison cannot prove migration preservation against original C2 bytes. Packaged startup remains unverified. Deployment readiness is outside acceptance.
 
 ### C3 independent review findings
 
@@ -163,7 +208,7 @@ The owner accepted **PASS WITH CONCERNS** and the following dispositions. No man
 | Finding | Severity and area | Evidence, owner disposition and follow-up |
 | --- | --- | --- |
 | C3-01 — Original C2 testcase identity inventory unavailable | Medium · evidence retention | **Acknowledged.** Reconstructed comparisons support aggregate counts and additions. Complete historical testcase and assertion preservation remains unproven. Retain future baselines durably in an owner-authorized location. |
-| C3-02 — Original filesystem fingerprint inventory unavailable | Medium · evidence retention | **Acknowledged.** Timestamps support the 17-file implementation footprint. The owner must verify scope against C2 before integration. |
+| C3-02 — Original filesystem fingerprint inventory unavailable | Medium · evidence retention | **Acknowledged.** Timestamps support the 17-file implementation footprint. The original pre-integration recommendation was owner verification against C2. |
 | C3-03 — JDBC execution instrumentation coverage limits | Low · test infrastructure | **Deferred.** The reader-thread probe observes prepared executions on wrapped connections. Plain statements, unwrapped connections and other acquisition paths could escape counting. Revisit coverage if access patterns change. |
 | C3-04 — Ordering regression checks selected tied positions only | Low · regression precision | **Deferred.** The newest item and final two tied positions are checked. Intermediate misordering could escape detection. Compare the full concatenated page sequence in future. |
 | C3-05 — Discovery datasource lifecycle assurance remains bounded | Low · test infrastructure | **Deferred.** Explicit pool closure and the final logs support this run. Recheck shutdown order if wrapping, parallelism or context reuse changes. |
@@ -173,7 +218,7 @@ The owner accepted **PASS WITH CONCERNS** and the following dispositions. No man
 
 **C3-01 evidence.** A tool-runtime reset lost the original immutable 589-case C2 identity inventory. Subsequent comparisons used reconstructed evidence. Independent review reproduced the final 641 testcase entries and 11 skip markers. The final identity inventory SHA-256 is `C3ADEB6397FEFEFCCE3C0D54235D401B17BDA1B3C16E0B74A3E41991A87841BF`. It establishes the final identities only.
 
-**C3-02 evidence.** The original pre-implementation fingerprints were also lost. Independent review reproduced the final 294-entry inventory (291 content hashes and three metadata-only entries), SHA-256 `AB41985E70B329A89D9F1E4B54C2AFB03E8261270A9A15544A655BB3F112FE84`. Filesystem evidence supports 13 new and four modified implementation files. Complete original-to-final preservation cannot be established. Before integration the owner must use Git to check the exact source boundary, including untracked additions, the modified tests and fixture, migration preservation and unrelated changes.
+**C3-02 evidence.** The original pre-implementation fingerprints were also lost. Independent review reproduced the final 294-entry inventory (291 content hashes and three metadata-only entries), SHA-256 `AB41985E70B329A89D9F1E4B54C2AFB03E8261270A9A15544A655BB3F112FE84`. Filesystem evidence supports 13 new and four modified implementation files. Complete original-to-final preservation cannot be established. The pre-integration recommendation was for the owner to check the exact source boundary, including untracked additions, the modified tests and fixture, migration preservation and unrelated changes.
 
 **C2-01 during C3.** Independent review traced 64 validation warnings and eight background connection refusals to seven earlier Business Verification contexts. It identified no failed active campaign database operation attributable to these warnings, missing discovery execution, unexpected skips or persistent database destination. After `CampaignDiscoveryConcurrencyTest` added explicit teardown of its observed pool, no final validation or refusal warnings were attributed to discovery pools. One run cannot prove permanent lifecycle correctness or lasting improvement over C2’s 15 refusals. [C2-01](#c2-independent-review-findings) remains deferred for separately authorized investigation before release-readiness verification.
 
@@ -252,8 +297,8 @@ The approved MVP flow is `DRAFT` → `PUBLISHED`. The previous campaign submissi
 | Status | Scope |
 | --- | --- |
 | Partial | YouTube refresh logic exists. Automated refresh scheduling is absent. [Disconnect](api/social-accounts.md) removes local credentials and retains profile history. It does not revoke access at Google. |
-| Schema foundations | Creator portfolios, creator verification, campaign applications, offers, collaborations, deliverables, disputes, reviews, payments, notifications and outbox processing lack complete workflows. Business Verification writes evidence-access and decision events. C2 records publication events. |
-| Planned and unimplemented | Business-facing creator search, campaign applications, applicant selection and ranking, communication and invitations, negotiation and collaboration workflows, mutual acceptance of immutable final terms, budget reservations and aggregate commitment enforcement, Razorpay processing and settlement, versioned fee accounting and the frontend. |
+| Schema foundations | Creator portfolios, creator verification, offers, collaborations, deliverables, disputes, reviews, payments, notifications and outbox processing lack complete workflows. Business Verification writes evidence-access and decision events. C2 records publication events and C4 records submission events. |
+| Planned and unimplemented | Business-facing creator search, application editing, withdrawal and decisions, shortlisting, applicant selection and ranking, communication and invitations, negotiation and collaboration workflows, mutual acceptance of immutable final terms, budget reservations and aggregate commitment enforcement, Razorpay processing and settlement, versioned fee accounting and the frontend. |
 | Explicitly deferred | Instagram OAuth/API activation, platform fee activation, OCR, AI verification and automatic government registry checks. |
 
 ## Historical verification after the B7.3 owner-read fix · 23 December 2026
@@ -344,4 +389,4 @@ The 11 skips correspond to disabled Instagram provider tests. The verification s
 
 ## Working boundary
 
-Follow [Agents.md](../Agents.md) for Git safety. The owner controls Git operations and further scope. Leave the unrelated root-level `src/` directory untouched. C3 has been accepted. Documentation approval and Git integration remain separate owner decisions. C4 has not started.
+Follow [Agents.md](../Agents.md) where available locally. Preserve and exclude it, `B7.1-review.patch`, `B7.2-source-review.txt`, `docs/architecture/business-verification-b7-3-independent-review.md` and unrelated root `src/` from integration. Leave root `src/` untouched. Next comes owner documentation approval, then separately authorized owner-controlled C4 Git verification and integration. C5 remains unstarted.

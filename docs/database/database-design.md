@@ -5,7 +5,7 @@
 > **Persistence:** Spring Data JPA / Hibernate and Spring `JdbcTemplate`\
 > **Schema management:** Flyway  
 > **Primary key strategy:** UUID  
-> **Original design draft** — 1 November 2026. Campaign sections reflect accepted C2 publication and C3 discovery on Flyway V1–V17. Later marketplace workflows remain design proposals.
+> **Original design draft** — 1 November 2026. Campaign sections reflect accepted C1 through C4-R1 on Flyway V1–V18. Later marketplace workflows remain design proposals.
 
 ---
 
@@ -316,7 +316,7 @@ Stores administrator decisions. Each review decision is preserved as a separate 
 
 ### 7.1 `campaigns`
 
-The [campaign API](../api/campaigns.md) supports complete drafts and owner reads (C1 and C1-R1), direct publication (C2) and read-only creator discovery (C3). Creator applications and commitments are future workflows.
+The [campaign API](../api/campaigns.md) supports complete drafts and owner reads (C1 and C1-R1), direct publication (C2) and read-only creator discovery (C3). C4 and C4-R1 add creator applications and read-only applicant management. Commitments remain future work.
 
 | Column | PostgreSQL type | Rules / purpose |
 |---|---|---|
@@ -370,13 +370,13 @@ The [campaign API](../api/campaigns.md) supports complete drafts and owner reads
 
 An eligible owner can save drafts without verification. To publish, the same business profile must have an administrator-approved `BUSINESS` verification application. Any committed approval qualifies, including historical records. Direct `DRAFT` → `PUBLISHED` supersedes the planned campaign review step. The other four persisted statuses support historical reads only.
 
-C2 reuses V3 `status` and `published_at`, V17 `category_id`, immutable ownership and optimistic `version`, and the [V7 publication audit](#112-audit_events). V1–V17 remain unchanged. There is no V18, campaign-review table, publication-history table or new uniqueness constraint.
+C2 reuses V3 `status` and `published_at`, V17 `category_id`, immutable ownership and optimistic `version`, and the [V7 publication audit](#112-audit_events). V1–V17 remain unchanged. C2 added no campaign-review table, publication-history table or new uniqueness constraint.
 
 The service locks and refreshes the owned campaign before taking shared account and profile locks. It rechecks ownership, approval, state and version before locking the active category and validating saved content. Publication preserves the legacy label and work dates. The start date must be today or later in Asia/Kolkata. Future dates publish immediately. See the [publication contract](../api/campaigns.md#publish-a-campaign) for validation and conflicts.
 
 #### Creator discovery reads
 
-C3 reuses V1–V17 without adding a physical table, column, index, extension or migration. There is no V18. See the [creator API](../api/campaigns.md#creator-campaign-discovery) and [campaign relationships](erd.md#5-campaigns-and-applications).
+C3 reuses V1–V17 without adding a physical table, column, index, extension or migration. See the [creator API](../api/campaigns.md#creator-campaign-discovery) and [campaign relationships](erd.md#5-campaigns-and-applications).
 
 ```text
 CreatorCampaignController
@@ -403,9 +403,9 @@ After method authorization and parsing, the service opens one read-only PostgreS
 
 Changes committed after the snapshot appear on subsequent requests. Expiry affects visibility without updating status, version, publication time or modification time. Discovery writes no campaign, verification or audit records and schedules no closure.
 
-#### Future application and commitment rules
+#### Application eligibility and future commitments
 
-Campaign applications and budget commitments have no implemented workflow in C3.
+C4 reuses all C3 visibility checks at insertion. Applications consume neither capacity nor budget. Commitment and cancellation rules below describe future work.
 
 - Only `PUBLISHED` campaigns accept new applications.
 - `PAUSED` and `CLOSED` campaigns do not accept new applications.
@@ -424,38 +424,42 @@ Campaign applications and budget commitments have no implemented workflow in C3.
 
 ### 7.2 `applications`
 
-The schema reserves this table for future creator applications to campaigns.
+[C4 applications](../api/campaigns.md#campaign-applications) reuse V3. [V18__allow_campaign_applications_without_compensation.sql](../../backend/src/main/resources/db/migration/V18__allow_campaign_applications_without_compensation.sql) drops both compensation `NOT NULL` requirements and adds `chk_applications_compensation_pair`. Both values must be null or both present. The existing positive-amount check remains. C4 writes two nulls. Historical compensated rows remain valid.
 
 | Column | PostgreSQL type | Rules / purpose |
 |---|---|---|
 | `id` | UUID | Primary key |
 | `campaign_id` | UUID | NOT NULL; FK to `campaigns.id` |
 | `creator_profile_id` | UUID | NOT NULL; FK to `creator_profiles.id` |
-| `proposed_amount_minor` | BIGINT | NOT NULL; positive proposed amount |
-| `currency` | CHAR(3) | NOT NULL |
-| `proposal_message` | TEXT | Nullable |
-| `status` | VARCHAR(20) | NOT NULL; `PENDING`, `ACCEPTED`, `REJECTED`, `WITHDRAWN` |
+| `proposed_amount_minor` | BIGINT | Nullable, positive when present |
+| `currency` | CHAR(3) | Nullable together with amount |
+| `proposal_message` | TEXT | Nullable plain text. The C4 request limit of 1,000 normalized code points does not constrain historical rows. |
+| `status` | VARCHAR(20) | NOT NULL, default `PENDING`. Allowed values are `PENDING`, `ACCEPTED`, `REJECTED`, `WITHDRAWN` |
 | `applied_at` | TIMESTAMPTZ | NOT NULL |
 | `updated_at` | TIMESTAMPTZ | NOT NULL |
 
 **Constraints and indexes**
 
-- Unique `(campaign_id, creator_profile_id)`: one application per creator per campaign.
-- CHECK `proposed_amount_minor > 0`.
+- `uq_applications_campaign_creator` enforces one row per `(campaign_id, creator_profile_id)` across every status. `uq_applications_id_creator` preserves unique `(id, creator_profile_id)` for V4’s composite collaboration reference. V18 leaves the primary key, both foreign keys and their referential actions intact.
+- Existing V3 indexes remain unchanged. Additional indexes await representative load measurements.
 - Index on `(campaign_id, status, applied_at)`.
 - Index on `(creator_profile_id, applied_at DESC)`.
-- Application currency must match the campaign currency.
-- Only the business owner of the campaign can accept or reject the application.
-- The creator can withdraw their pending application.
-- Application acceptance starts negotiation; it does not confirm the collaboration.
-- The business cannot directly change the creator's proposed amount while accepting/rejecting. Offer negotiation is a separate workflow.
-- The campaign must be `PUBLISHED` when the application is submitted.
+
+**Submission and history.** After bounded UTF-8 and JSON validation, a read-write `READ_COMMITTED` transaction resolves the persisted creator. Parameterized JDBC takes `FOR SHARE` on the campaign, then user rows ordered by ID and the creator and business profiles in fixed order, checking roles, activity and relationships. Compatible locks allow concurrent creators without guaranteeing deadlock freedom.
+
+After participant lock waits, one UTC instant truncated to microseconds determines the India date for `CampaignVisibility` and supplies `applications.applied_at`, `applications.updated_at` and `audit_events.created_at`. Later uniqueness waits do not restart expiry checks. This is decision time, independent of physical commit order.
+
+A materialized eligible campaign query drives `INSERT … SELECT` with `ON CONFLICT ON CONSTRAINT uq_applications_campaign_creator DO NOTHING`. No eligible row means 404 even for previous applicants. An eligible row without an inserted result means 409. Other constraint failures are outside that mapping. `RETURNING` supplies the persisted creation projection for the [mandatory event](#112-audit_events) and response. A duplicate creates no event.
+
+C4 creates only `PENDING`. All four statuses are readable. Separate read-only `REPEATABLE_READ` requests scope projections and counts to the current eligible creator’s applications or an active owner’s campaign without reapplying discovery or verification gates. Expiry and unavailable presentation fields preserve history. There are no application transitions, compensation proposals, slot reservations or automatic collaborations.
+
+V1–V17 remain unchanged. Fresh PostgreSQL 17 and V17-to-V18 disposable upgrade tests preserved historical compensation, a 5,000-character proposal and linked collaborations on upgrade. No V19 exists. Persistent migration locking and deployment rehearsal remain unverified.
 
 ## 8. Module 4 — Collaborations and Negotiations
 
 ### 8.1 `collaborations`
 
-Created immediately when a business accepts an application. Its initial status is `NEGOTIATING`.
+V4 defines storage. Application acceptance and negotiation are future workflows. The proposed initial collaboration status is `NEGOTIATING`.
 
 | Column                     | PostgreSQL type | Rules / purpose |
 |----------------------------|---|---|
@@ -484,9 +488,9 @@ Created immediately when a business accepts an application. Its initial status i
 - Unique `application_id`: at most one collaboration per application.
 - Index on `(creator_profile_id, status)`.
 - Index on `(business_profile_id, status)`.
-- The stored creator and business profiles must match the accepted application and the business that owns its campaign. This cross-table invariant must be enforced with a suitable composite-FK design or database trigger, and also validated in the transactional application service. Do not rely only on client input.
+- V4 uses `fk_collaborations_application_creator` to match the application and creator, and a trigger to check the campaign business on collaboration insert or relevant update. Future services must also validate participants and acceptance.
 - `current_offer_version_id` is nullable until the first offer is created.
-- The collaboration is created when the application becomes `ACCEPTED`, not when the first offer is sent.
+- Future design links collaboration creation to application acceptance.
 - The campaign is reached through `collaborations -> applications -> campaigns`; `campaign_id` is intentionally not duplicated in this table.
 
 ### 8.2 `offer_versions`
@@ -519,7 +523,7 @@ Stores every initial offer and counteroffer as a separate version. The negotiate
 - Index on `(collaboration_id, version_number DESC)`.
 - The parent offer, if present, must belong to the same collaboration.
 - Either participant may initiate an offer or counteroffer.
-- The creator's application price may be used to prefill an initial proposal.
+- Future offer creation must accommodate C4 applications with no proposed amount.
 - A new proposal creates a new row and points to the previous version through `parent_version_id`.
 - The collaboration's `current_offer_version_id` points to the current version.
 - Offer terms are immutable after insertion. A new proposal must create a new version.
@@ -870,7 +874,7 @@ Stores important user and system actions for traceability.
 - Index on `(entity_type, entity_id, created_at DESC)`.
 - Index on `(actor_user_id, created_at DESC)`.
 - Preserve audit history in application design. V7 does not enforce universal immutability or publication-event uniqueness.
-- Implemented events include verification evidence access, decisions and campaign publication. Auditing moderation, offers, payments, deliverables, disputes and collaboration changes remains future work.
+- Implemented events include verification evidence access, decisions, campaign publication and creator application submission. Auditing moderation, offers, payments, deliverables, disputes and collaboration changes remains future work.
 - Do not record passwords, tokens, payment credentials, private document contents, or other secrets in `metadata`.
 - Avoid recording every page view or read operation.
 
@@ -890,6 +894,19 @@ The service captures the previous version before mutation and reads the resultin
 ```
 
 Campaign mutation and event commit together. Audit failure rolls back publication. The campaign write lock and state guard prevent repeated or competing requests from producing duplicate success events through this application path.
+
+**C4 submission event**
+
+`CampaignApplicationAudit.record` requires an existing transaction (`MANDATORY`). It writes `CAMPAIGN_APPLICATION_SUBMITTED` with entity type `CAMPAIGN_APPLICATION`, persisted application UUID as entity ID, authoritative creator user UUID as actor, submission instant as creation time and null IP. Metadata contains exactly these fields.
+
+```json
+{
+  "campaignId": "2d326421-54bc-454d-8b17-e611b944c389",
+  "status": "PENDING"
+}
+```
+
+The event excludes the message. A failure or affected-row count other than one rolls back the application. History reads create no events. V7 supplies no universal event uniqueness guarantee (C2-07).
 
 ### 11.3 `outbox_events`
 
@@ -970,10 +987,10 @@ These rules must be protected by a combination of database constraints, transact
 
 ### Campaigns and applications
 
-7. Eligible owners publish directly after Business Verification approval. Eligible creators can discover qualifying publications. Rules 8–10 describe future creator applications.
-8. Only published campaigns accept applications.
-9. A creator can apply only once to a campaign.
-10. Application acceptance starts negotiation; it does not confirm the collaboration.
+7. Eligible owners publish directly after Business Verification approval. Eligible creators can discover qualifying publications.
+8. Application submission rechecks the complete current discovery predicate.
+9. One application per creator profile and campaign across all statuses, independent of `maxCreators`.
+10. Acceptance and negotiation remain future workflows. Applying creates no collaboration.
 
 ### Negotiation and budget
 
@@ -1017,12 +1034,14 @@ These rules must be protected by a combination of database constraints, transact
 
 ## 14. Transaction boundaries and concurrency-sensitive operations
 
-C2 and C3 are implemented. The remaining rows describe future transaction requirements.
+Publication, discovery and the two C4 operations are implemented. Rows starting with acceptance describe future transaction requirements.
 
 | Operation | Required protection |
 |---|---|
 | Publish campaign (C2) | Lock owned draft, check eligibility and version, flush transition and record one audit event in the same transaction |
 | Discover campaigns (C3) | Share one read-only snapshot across creator eligibility, date capture, projections and matching count. See [observed query counts](../development-status.md#accepted-c3-verification-baseline). |
+| Submit application (C4) | Revalidate locked participants, conditionally insert and audit in one read-write transaction |
+| Read applications (C4) | Resolve identity, ownership, data and totals within one read-only snapshot |
 | Accept application and create collaboration | Atomic status change and collaboration creation; unique `application_id` protects against duplicates |
 | Create offer version and update current pointer | Atomic insert and pointer update; prevent stale concurrent offers |
 | Accept offer | Lock/check current version, expiry, participant, and duplicate acceptance |
@@ -1039,7 +1058,7 @@ In addition to primary-key and unique indexes described in each table:
 
 - Index all frequently used foreign-key columns where PostgreSQL query plans and delete/update patterns warrant them.
 - Evaluate discovery ordering, literal title search and matching counts against representative plans before adding indexes. The 10,000 offset cap does not establish performance (C3-08).
-- Index applications by campaign/status and creator/time.
+- Existing V3 application indexes cover campaign/status/time and creator/time. Further tuning is deferred.
 - Index collaborations by creator/status and business/status.
 - Index submissions by status and grace-period deadline for scheduled review checks.
 - Index notifications by user/read status/creation time.
@@ -1072,22 +1091,22 @@ In addition to primary-key and unique indexes described in each table:
 
 ## 18. Open implementation checks before migrations
 
-The original draft listed these checks before the first migration. Consult V1–V17 for implemented constraints and the [current roadmap](../development-status.md#campaigns-and-roadmap) for workflow status.
+The original draft listed these checks before the first migration. Consult V1–V18 for implemented constraints and the [current roadmap](../development-status.md#campaigns-and-roadmap) for workflow status.
 
-1. **Collaboration participant integrity:** choose the exact composite foreign-key or trigger strategy to ensure the collaboration's creator and business match its accepted application and campaign. Validate the same rule in the transactional service.
+1. **Collaboration participant integrity:** preserve V4 composite and trigger checks in future service validation.
 2. **Review reveal deadline:** Define when reviews_reveal_at is set and how the review reveal process is triggered. The deadline is stored on the collaboration and is not duplicated in individual review records.
 3. **Circular offer reference:** `collaborations.current_offer_version_id` references `offer_versions`, while `offer_versions.collaboration_id` references `collaborations`. Create the tables first and add the pointer FK in a later migration statement.
 4. **Payment capture uniqueness:** use a partial unique index or equivalent database protection so one obligation cannot be satisfied by multiple captured attempts.
 5. **Revision limit enforcement:** count revision requests under transaction/locking so concurrent requests cannot exceed the agreed limit.
 6. **Dispute/submission consistency:** ensure the referenced submission belongs to a deliverable in the same collaboration.
 7. **Role/profile consistency:** enforce that creator and business profiles are owned by users with the matching role.
-8. **Currency policy:** validate supported currency codes and ensure an application/offer/payment uses the campaign's agreed currency.
+8. **Currency policy:** validate future offer and payment currencies against the campaign. C4 supplies no compensation currency.
 
 These are implementation-level integrity checks, not invitations to expand the MVP scope.
 
 ## 19. Next documentation and implementation steps
 
-The original sequence below predates V1–V17. It is historical context only. C3 requires no schema work and C4 has not started.
+The original sequence below predates V1–V18. It is historical context only.
 
 1. Create `erd.md` with a Mermaid entity relationship diagram matching these tables and keys.
 2. Create `state-transitions.md` documenting each lifecycle, permitted actors, and transition guards.

@@ -31,7 +31,7 @@ class CampaignV17MigrationTest {
         var source = new DriverManagerDataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
         source.setSchema(schema);
         db = new JdbcTemplate(source);
-        latest = Flyway.configure().dataSource(source).schemas(schema).load();
+        latest = Flyway.configure().dataSource(source).schemas(schema).target("17").load();
         assertEquals(17, db.queryForObject("select current_setting('server_version_num')::int/10000", Integer.class));
     }
 

@@ -1,7 +1,7 @@
 # Entity Relationship Diagram (ERD)
 
 **Project:** Creator–Business Marketplace  
-**Diagram scope** — Business Verification through V14 and campaigns through V17, including the relationships reused by C3. Other module diagrams include historical design notes.
+**Diagram scope** — Business Verification through V14 and campaigns through V18, including C4 applications. Other module diagrams include historical design notes. Later marketplace workflows are proposals, including payments and collaboration.
 Use Flyway migrations for the physical schema and [database design](database-design.md) for lifecycle rules.
 
 This document visualizes the current database schema and proposed target design. Existing migration-backed tables and planned social-integration changes are identified separately. Diagrams are split by domain for readability on GitHub. The overview shows the main cross-module relationships; domain diagrams show key columns and detailed relationships.
@@ -295,7 +295,7 @@ erDiagram
 
 ## 5. Campaigns and applications
 
-The [V17 campaign schema](database-design.md#71-campaigns) links each campaign to one business profile and one shared category. The [campaign API](../api/campaigns.md) covers owner drafts and reads (C1 and C1-R1), direct publication (C2) and authenticated creator discovery (C3). Creator applications remain schema-only.
+The [V17 campaign schema](database-design.md#71-campaigns) links each campaign to one business profile and one shared category. The [campaign API](../api/campaigns.md) covers owner drafts and reads (C1 and C1-R1), direct publication (C2) and authenticated creator discovery (C3). C4 and C4-R1 add creator applications and read-only applicant management.
 
 ```mermaid
 erDiagram
@@ -333,10 +333,10 @@ erDiagram
         uuid id PK
         uuid campaign_id FK
         uuid creator_profile_id FK
-        bigint proposed_amount_minor
-        string currency
+        bigint proposed_amount_minor "nullable with currency, positive if present"
+        string currency "nullable with amount"
         text proposal_message
-        string status
+        string status "default PENDING"
         datetime applied_at
         datetime updated_at
     }
@@ -356,7 +356,11 @@ erDiagram
 - Follow the campaign’s immutable business profile to its active `BUSINESS_OWNER`. Require a nonblank display name and a correlated `EXISTS` on `verification_applications` matching both owner and profile, type `BUSINESS` and status `APPROVED`. Any such approval qualifies.
 - Resolve the V17 category UUID even if inactive. Only `PUBLISHED` rows with `published_at`, canonical text, valid INR budget, capacity and dates qualify. Future starts are visible immediately and the captured India date must be on or before the end date. Invalid historical rows are filtered before paging and counting.
 
-C3 adds no table, relationship, column, index, extension or migration. Expiry does not close campaigns, increment `version`, alter timestamps or generate audit events. Applications, collaboration and payments remain future workflows.
+C3 adds no table, relationship, column, index, extension or migration. Expiry does not close campaigns, increment `version`, alter timestamps or generate audit events.
+
+**Accepted C4 relationships.** Each [application](database-design.md#72-applications) references one campaign and one creator profile. Both may have many applications. `uq_applications_campaign_creator` permits only one row per pair across all statuses. V18’s `chk_applications_compensation_pair` allows two nulls or two present values. C4 writes both null, preserving historical compensation and proposal messages.
+
+Submission rechecks C3 visibility and inserts only `PENDING`, without a slot reservation or applicant limit. The same transaction writes a mandatory V7 `CAMPAIGN_APPLICATION_SUBMITTED` event using the persisted UUID and generic `CAMPAIGN_APPLICATION` reference, without a new foreign key. Creator history and owned-campaign applicant reads check current actors and ownership independently of expiry and continued business verification. Historical `ACCEPTED`, `REJECTED` and `WITHDRAWN` remain readable. C4 provides no transitions or automatic collaboration.
 
 **Historical and future scope.** `SUBMITTED_FOR_REVIEW`, `NEEDS_CHANGES`, `PAUSED` and `CLOSED` remain readable by owners only, with no corresponding transitions. Published editing, administrative moderation, reporting, pause, closure, deletion and republication are unsupported. Future commitments must respect both budget and creator capacity. Cancellation must release both atomically.
 
@@ -368,6 +372,7 @@ Tables: `collaborations`, `offer_versions`, `offer_acceptances`.
 erDiagram
     APPLICATIONS {
         uuid id PK
+        uuid creator_profile_id FK
     }
     CREATOR_PROFILES {
         uuid id PK
@@ -425,7 +430,9 @@ erDiagram
     USERS ||--o{ OFFER_ACCEPTANCES : accepts
 ```
 
-**Rules:** A collaboration is created when a business accepts an application and begins in `NEGOTIATING`. Each offer/counteroffer is a new immutable version; `version_number` is unique per collaboration. The current-offer pointer must reference a version belonging to that collaboration (enforce with a composite foreign key or equivalent database-level constraint). The offer creator and both acceptors must be participants. Both participants must explicitly accept the same current, unexpired version before confirmation. Default offer expiry is seven calendar days. The accepted offer's revision limit is copied to each deliverable.
+**V4 integrity.** Unique `collaborations.application_id` permits at most one collaboration per application. The composite foreign key on `(application_id, creator_profile_id)` references `applications(id, creator_profile_id)` via `uq_applications_id_creator`. A trigger checks the business against the campaign on insert or relevant update. V18 preserves these links.
+
+**Future workflow.** A collaboration is created when a business accepts an application and begins in `NEGOTIATING`. Each offer/counteroffer is a new immutable version; `version_number` is unique per collaboration. The current-offer pointer must reference a version belonging to that collaboration (enforce with a composite foreign key or equivalent database-level constraint). The offer creator and both acceptors must be participants. Both participants must explicitly accept the same current, unexpired version before confirmation. Default offer expiry is seven calendar days. The accepted offer's revision limit is copied to each deliverable.
 
 ## 7. Deliverables, submissions, revisions, disputes, and reviews
 
