@@ -1,7 +1,7 @@
 # Entity Relationship Diagram (ERD)
 
 **Project:** Creator–Business Marketplace  
-**Diagram scope** — Business Verification through V14 and campaigns through V17. Other module diagrams include historical design notes.
+**Diagram scope** — Business Verification through V14 and campaigns through V17, including the relationships reused by C3. Other module diagrams include historical design notes.
 Use Flyway migrations for the physical schema and [database design](database-design.md) for lifecycle rules.
 
 This document visualizes the current database schema and proposed target design. Existing migration-backed tables and planned social-integration changes are identified separately. Diagrams are split by domain for readability on GitHub. The overview shows the main cross-module relationships; domain diagrams show key columns and detailed relationships.
@@ -295,7 +295,7 @@ erDiagram
 
 ## 5. Campaigns and applications
 
-The [V17 campaign schema](database-design.md#71-campaigns) links each campaign to one business profile and one shared category. The [owner API](../api/campaigns.md) implements draft management and reads through C1 and C1-R1, then direct publication through C2. Creator applications remain schema-only.
+The [V17 campaign schema](database-design.md#71-campaigns) links each campaign to one business profile and one shared category. The [campaign API](../api/campaigns.md) covers owner drafts and reads (C1 and C1-R1), direct publication (C2) and authenticated creator discovery (C3). Creator applications remain schema-only.
 
 ```mermaid
 erDiagram
@@ -350,7 +350,15 @@ erDiagram
 
 **Accepted C2 workflow.** Administrators approve Business Verification applications. Eligible owners with an approved business application publish directly from `DRAFT` to `PUBLISHED` without campaign review. Publication sets `published_at`, increments `version` once and writes a [V7 audit event](database-design.md#112-audit_events) atomically. The event references the campaign through generic `entity_type` and `entity_id` fields without a campaign foreign key. C2 leaves V1–V17 unchanged and adds no review or publication-history table, uniqueness constraint or migration.
 
-**Historical and future scope.** `SUBMITTED_FOR_REVIEW`, `NEEDS_CHANGES`, `PAUSED` and `CLOSED` remain readable without C2 transitions. Published editing, administrative moderation, reporting, pause, closure, deletion and republication are unsupported. Future commitments must respect both budget and creator capacity. Cancellation must release both atomically.
+**Accepted C3 reads.** [Creator discovery](database-design.md#creator-discovery-reads) traverses existing relationships in one read-only PostgreSQL `REPEATABLE_READ` snapshot.
+
+- The active persisted `CREATOR` must have a `creator_profiles` row for their user UUID. Browsing creates no application or other creator-to-campaign link.
+- Follow the campaign’s immutable business profile to its active `BUSINESS_OWNER`. Require a nonblank display name and a correlated `EXISTS` on `verification_applications` matching both owner and profile, type `BUSINESS` and status `APPROVED`. Any such approval qualifies.
+- Resolve the V17 category UUID even if inactive. Only `PUBLISHED` rows with `published_at`, canonical text, valid INR budget, capacity and dates qualify. Future starts are visible immediately and the captured India date must be on or before the end date. Invalid historical rows are filtered before paging and counting.
+
+C3 adds no table, relationship, column, index, extension or migration. Expiry does not close campaigns, increment `version`, alter timestamps or generate audit events. Applications, collaboration and payments remain future workflows.
+
+**Historical and future scope.** `SUBMITTED_FOR_REVIEW`, `NEEDS_CHANGES`, `PAUSED` and `CLOSED` remain readable by owners only, with no corresponding transitions. Published editing, administrative moderation, reporting, pause, closure, deletion and republication are unsupported. Future commitments must respect both budget and creator capacity. Cancellation must release both atomically.
 
 ## 6. Collaborations and negotiations
 

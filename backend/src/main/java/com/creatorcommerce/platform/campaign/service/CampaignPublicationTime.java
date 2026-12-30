@@ -22,6 +22,10 @@ public class CampaignPublicationTime {
         this.clock = clock;
     }
 
+    public LocalDate businessDate() {
+        return LocalDate.ofInstant(clock.instant(), INDIA);
+    }
+
     public OffsetDateTime forStartDate(LocalDate startDate) {
         var instant = clock.instant().truncatedTo(ChronoUnit.MICROS);
         if (startDate.isBefore(LocalDate.ofInstant(instant, INDIA))) {

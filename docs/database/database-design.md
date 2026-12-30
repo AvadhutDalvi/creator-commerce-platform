@@ -2,10 +2,10 @@
 
 > **Document status:** Consolidated MVP database-design draft for review  
 > **Database:** PostgreSQL  
-> **Persistence:** Spring Data JPA / Hibernate  
+> **Persistence:** Spring Data JPA / Hibernate and Spring `JdbcTemplate`\
 > **Schema management:** Flyway  
 > **Primary key strategy:** UUID  
-> **Original design draft** — 1 November 2026. Sections 7.1 and 11.2 reflect accepted C2 publication using the existing schema through V17.
+> **Original design draft** — 1 November 2026. Campaign sections reflect accepted C2 publication and C3 discovery on Flyway V1–V17. Later marketplace workflows remain design proposals.
 
 ---
 
@@ -17,7 +17,7 @@ The design covers both implemented and future marketplace workflows.
 
 1. Account registration and profile creation.
 2. Creator and business verification.
-3. Campaign drafts and direct publication by verified owners.
+3. Campaign drafts, direct publication by verified owners and authenticated creator discovery.
 4. Creator applications.
 5. Collaboration creation and offer negotiation.
 6. Mutual offer acceptance and campaign-budget commitment.
@@ -316,7 +316,7 @@ Stores administrator decisions. Each review decision is preserved as a separate 
 
 ### 7.1 `campaigns`
 
-The [campaign API](../api/campaigns.md) supports complete drafts and owner reads (C1 and C1-R1) and direct publication (C2). Creator applications and commitments are future workflows.
+The [campaign API](../api/campaigns.md) supports complete drafts and owner reads (C1 and C1-R1), direct publication (C2) and read-only creator discovery (C3). Creator applications and commitments are future workflows.
 
 | Column | PostgreSQL type | Rules / purpose |
 |---|---|---|
@@ -351,7 +351,7 @@ The [campaign API](../api/campaigns.md) supports complete drafts and owner reads
 - CHECK `budget_minor > 0`.
 - CHECK `max_creators > 0`.
 - CHECK `end_date >= start_date`.
-- Index on `(status, created_at DESC)` for campaign discovery/moderation.
+- The index on `(status, created_at DESC)` uses creation time. C3 orders by publication time and UUID.
 - Index on `business_profile_id`.
 
 **V17 migration and historical compatibility**
@@ -360,7 +360,7 @@ The [campaign API](../api/campaigns.md) supports complete drafts and owner reads
 
 - The backfill trims surrounding whitespace and lowercases the legacy label and each category name and slug. It accepts exactly one distinct matching category ID, including an inactive historical category. A name and slug matching the same ID count once.
 - An unmatched or ambiguous label raises an exception and rolls back the migration. Review and explicitly correct the conflict before retrying. V17 creates no fallback category. After successful matching it enforces `NOT NULL` and `fk_campaigns_category` on `category_id`.
-- Historical text, campaign IDs, owners, amounts, dates, statuses, timestamps and application and collaboration links survive the upgrade. New campaigns and category changes store the canonical slug in `category`. Editing other fields preserves the original text. The active-category, INR, budget and capacity limits apply at draft write and publication time. Existing historical rows remain readable.
+- Historical text, campaign IDs, owners, amounts, dates, statuses, timestamps and application and collaboration links survive the upgrade. New campaigns and category changes store the canonical slug in `category`. Editing other fields preserves the original text. The active-category, INR, budget and capacity limits apply at draft write and publication time. Owner reads include historical rows. Creator discovery independently excludes invalid content.
 - Existing versions start at zero. `chk_campaigns_version_nonnegative` enforces `version >= 0`. The `trg_campaign_owner` trigger calls `prevent_campaign_reassignment()` before updates of `business_profile_id` when the value changes. The V4 collaboration ownership guard remains in place.
 - `idx_campaigns_owner_created` covers `(business_profile_id, created_at DESC, id DESC)` for owner pagination.
 
@@ -374,11 +374,42 @@ C2 reuses V3 `status` and `published_at`, V17 `category_id`, immutable ownership
 
 The service locks and refreshes the owned campaign before taking shared account and profile locks. It rechecks ownership, approval, state and version before locking the active category and validating saved content. Publication preserves the legacy label and work dates. The start date must be today or later in Asia/Kolkata. Future dates publish immediately. See the [publication contract](../api/campaigns.md#publish-a-campaign) for validation and conflicts.
 
-**Future application and commitment rules**
+#### Creator discovery reads
+
+C3 reuses V1–V17 without adding a physical table, column, index, extension or migration. There is no V18. See the [creator API](../api/campaigns.md#creator-campaign-discovery) and [campaign relationships](erd.md#5-campaigns-and-applications).
+
+```text
+CreatorCampaignController
+    └── CampaignDiscoveryService
+        ├── CampaignCreatorResolver
+        ├── CampaignPublicationTime.businessDate()
+        └── CampaignDiscoveryRepository
+            ├── summaries()
+            ├── count()
+            └── detail()
+```
+
+After method authorization and parsing, the service opens one read-only PostgreSQL `REPEATABLE_READ` transaction. Existing JPA repositories check the active persisted `CREATOR` and existence of `creator_profiles.user_id`. The service then captures one `Asia/Kolkata` date. The [discovery repository](../../backend/src/main/java/com/creatorcommerce/platform/campaign/repository/CampaignDiscoveryRepository.java) uses bound `JdbcTemplate` parameters and maps scalar projections to creator DTOs in that snapshot. Discovery takes no pessimistic row locks and stays separate from publication writes.
+
+**Shared visibility.** All three queries apply the same exclusions before pagination. Content and matching count share optional category and literal title filters. Detail adds the requested UUID.
+
+- Join immutable `campaigns.business_profile_id` to `business_profiles.id` and the profile’s `user_id` to an active `users` row with role `BUSINESS_OWNER`. Require a nonblank `business_name`. Return the stored name without a personal fallback.
+- A correlated `EXISTS` matches both profile and owning user UUIDs on an `APPROVED` `BUSINESS` verification application, consistent with V11 composite ownership. Any qualifying approval suffices even after a later rejection. Multiple approvals cannot duplicate a campaign or inflate totals. Deactivation or demotion hides campaigns in later snapshots. Reactivation may restore visibility.
+- Join V17 `category_id` to `categories.id`. Missing relationships fail the join. The legacy label has no role in filtering. Return current category activity even when false. Existing publications remain eligible after category deactivation.
+- Require `PUBLISHED` and present `published_at`. Start and end must be in years 0001–9999, with end on or after both start and the captured date. Future starts qualify immediately. In-progress campaigns remain visible through the inclusive end date. Discovery imposes no extra historical publication timestamp range (C3-07).
+- Require INR, 1–1,000,000,000 paise and 1–100 creators. Canonical title and description must contain 1–200 and 1–5,000 Unicode code points respectively. Historical rows requiring trimming are excluded without repair.
+
+**Text equivalence.** PostgreSQL UTF-8 `char_length` checks character counts. C1 classifies edge characters with `Character.isWhitespace(c) || Character.isSpaceChar(c) || c == 0x85`. Independent review verified the same 29-character set bound to `btrim`. Comparing `octet_length` before and after trimming detects any removed edge bytes without relying on collation equality. Empty and whitespace-only text fails. Internal whitespace is preserved. PostgreSQL UTF-8 text cannot store NUL or unpaired surrogates.
+
+Changes committed after the snapshot appear on subsequent requests. Expiry affects visibility without updating status, version, publication time or modification time. Discovery writes no campaign, verification or audit records and schedules no closure.
+
+#### Future application and commitment rules
+
+Campaign applications and budget commitments have no implemented workflow in C3.
 
 - Only `PUBLISHED` campaigns accept new applications.
 - `PAUSED` and `CLOSED` campaigns do not accept new applications.
-- Pause, closure, deletion, republication, reporting and administrative moderation are outside C2.
+- Pause, closure, deletion, republication, reporting and administrative moderation are outside the accepted campaign scope.
 - Campaign budget means total confirmed commitments, not only payments already captured.
 - Cancellation must update the collaboration status and release capacity in the same transaction.
 
@@ -939,7 +970,7 @@ These rules must be protected by a combination of database constraints, transact
 
 ### Campaigns and applications
 
-7. Eligible owners publish directly after Business Verification approval. Rules 8–10 describe future creator applications.
+7. Eligible owners publish directly after Business Verification approval. Eligible creators can discover qualifying publications. Rules 8–10 describe future creator applications.
 8. Only published campaigns accept applications.
 9. A creator can apply only once to a campaign.
 10. Application acceptance starts negotiation; it does not confirm the collaboration.
@@ -986,11 +1017,12 @@ These rules must be protected by a combination of database constraints, transact
 
 ## 14. Transaction boundaries and concurrency-sensitive operations
 
-The following operations require explicit transactional handling:
+C2 and C3 are implemented. The remaining rows describe future transaction requirements.
 
 | Operation | Required protection |
 |---|---|
 | Publish campaign (C2) | Lock owned draft, check eligibility and version, flush transition and record one audit event in the same transaction |
+| Discover campaigns (C3) | Share one read-only snapshot across creator eligibility, date capture, projections and matching count. See [observed query counts](../development-status.md#accepted-c3-verification-baseline). |
 | Accept application and create collaboration | Atomic status change and collaboration creation; unique `application_id` protects against duplicates |
 | Create offer version and update current pointer | Atomic insert and pointer update; prevent stale concurrent offers |
 | Accept offer | Lock/check current version, expiry, participant, and duplicate acceptance |
@@ -1006,7 +1038,7 @@ The following operations require explicit transactional handling:
 In addition to primary-key and unique indexes described in each table:
 
 - Index all frequently used foreign-key columns where PostgreSQL query plans and delete/update patterns warrant them.
-- Index campaign discovery by status and creation/publication time.
+- Evaluate discovery ordering, literal title search and matching counts against representative plans before adding indexes. The 10,000 offset cap does not establish performance (C3-08).
 - Index applications by campaign/status and creator/time.
 - Index collaborations by creator/status and business/status.
 - Index submissions by status and grace-period deadline for scheduled review checks.
@@ -1030,7 +1062,7 @@ In addition to primary-key and unique indexes described in each table:
 ## 17. Security, privacy, and retention
 
 - Enforce role authorization and resource ownership on every protected operation.
-- A valid role alone is not sufficient: verify that the user owns or participates in the requested resource.
+- Validate persisted eligibility and scope each request. Owner operations require ownership. Creator discovery requires the shared visibility checks.
 - Keep verification documents and deliverable files in private storage with authorized access.
 - Validate uploaded file type, size, and content as far as practical.
 - Rate-limit authentication, applications, offer actions, and other abuse-prone operations.
@@ -1040,7 +1072,7 @@ In addition to primary-key and unique indexes described in each table:
 
 ## 18. Open implementation checks before migrations
 
-The product-level decisions below are agreed. The following technical details must be checked while producing the final ERD and before writing the first Flyway migration:
+The original draft listed these checks before the first migration. Consult V1–V17 for implemented constraints and the [current roadmap](../development-status.md#campaigns-and-roadmap) for workflow status.
 
 1. **Collaboration participant integrity:** choose the exact composite foreign-key or trigger strategy to ensure the collaboration's creator and business match its accepted application and campaign. Validate the same rule in the transactional service.
 2. **Review reveal deadline:** Define when reviews_reveal_at is set and how the review reveal process is triggered. The deadline is stored on the collaboration and is not duplicated in individual review records.
@@ -1055,7 +1087,7 @@ These are implementation-level integrity checks, not invitations to expand the M
 
 ## 19. Next documentation and implementation steps
 
-After this document is reviewed and approved:
+The original sequence below predates V1–V17. It is historical context only. C3 requires no schema work and C4 has not started.
 
 1. Create `erd.md` with a Mermaid entity relationship diagram matching these tables and keys.
 2. Create `state-transitions.md` documenting each lifecycle, permitted actors, and transition guards.

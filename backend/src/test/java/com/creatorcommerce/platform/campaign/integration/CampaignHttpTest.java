@@ -6,6 +6,7 @@ import jakarta.servlet.Filter;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -102,6 +103,41 @@ class CampaignHttpTest extends CampaignPostgresFixture {
         UUID ordinary = readyDraft();
         send("/" + ordinary + "/publish", "POST", json, chunked, type, bearer, 200);
         assertEquals(1, events(ordinary));
+    }
+
+    private JsonNode discoveryGet(String suffix, String token, int status) throws Exception {
+        var uri = URI.create("http://127.0.0.1:" + port + DISCOVERY + suffix);
+        var request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(10)).GET();
+        if (token != null) request.header("Authorization", token);
+        var response = client.send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(status, response.statusCode(), suffix);
+        String cache = response.headers().firstValue("Cache-Control").orElseThrow();
+        if (status == 200) assertEquals("private, no-store, max-age=0", cache);
+        else assertTrue(cache.contains("no-store"));
+        var envelope = JSON.readTree(response.body());
+        assertEquals(status == 200, envelope.get("success").booleanValue());
+        return envelope.get("data");
+    }
+
+    @Test
+    void discoveryDecodingAndSecurityHeaders() throws Exception {
+        prepareCreator();
+        historical("APPROVED");
+        var draft = data(create(publicationForm().replace("Launch", "Deal%_\\\\界")), 201);
+        UUID id = UUID.fromString(draft.get("id").stringValue());
+        publish(id, 0).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk());
+        var page = discoveryGet("?search=%25%5F%5C%E7%95%8C", creatorBearer, 200);
+        assertEquals(1, page.get("totalElements").intValue());
+        assertEquals(id.toString(), page.get("items").get(0).get("id").stringValue());
+        assertEquals("Deal%_\\界", discoveryGet("/" + id, creatorBearer, 200).get("title").stringValue());
+        for (String suffix : new String[]{"?search=a&search=a", "?sort=id", "?size=%2B1", "?categoryId=",
+                "?page=1e2", "?search=a%00b", "/" + id + "?page=0", "/not-a-uuid"}) {
+            discoveryGet(suffix, creatorBearer, 400);
+        }
+        discoveryGet("", null, 401);
+        discoveryGet("?size=bad", bearer, 403);
+        discoveryGet("/" + id, bearer, 403);
+        discoveryGet("/" + UUID.randomUUID(), creatorBearer, 404);
     }
 
     private static String padded(String body, int length) {
