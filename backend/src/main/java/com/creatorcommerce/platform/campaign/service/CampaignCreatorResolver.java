@@ -21,6 +21,23 @@ public class CampaignCreatorResolver {
     }
 
     public void requireCreator() {
+        UUID id = requireAccount();
+        if (!profiles.existsByUserId(id)) throw missingProfile();
+    }
+
+    public record Creator(UUID userId, UUID profileId) {}
+
+    public Creator resolve() {
+        UUID id = requireAccount();
+        var profile = profiles.findByUserId(id).orElseThrow(CampaignCreatorResolver::missingProfile);
+        return new Creator(id, profile.getId());
+    }
+
+    private static ResourceNotFoundException missingProfile() {
+        return new ResourceNotFoundException("Creator profile not found");
+    }
+
+    private UUID requireAccount() {
         var auth = SecurityContextHolder.getContext().getAuthentication();
         if (auth == null || !auth.isAuthenticated() || auth.getName() == null || auth.getAuthorities().stream()
                 .noneMatch(a -> "ROLE_CREATOR".equals(a.getAuthority()))) throw denied();
@@ -33,7 +50,7 @@ public class CampaignCreatorResolver {
         if (!id.toString().equalsIgnoreCase(auth.getName())) throw denied();
         var user = users.findById(id).orElseThrow(CampaignCreatorResolver::denied);
         if (!user.isActive() || user.getRole() != UserRole.CREATOR) throw denied();
-        if (!profiles.existsByUserId(id)) throw new ResourceNotFoundException("Creator profile not found");
+        return id;
     }
 
     private static AccessDeniedException denied() {

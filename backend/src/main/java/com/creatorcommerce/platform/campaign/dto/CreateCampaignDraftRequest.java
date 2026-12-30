@@ -34,9 +34,15 @@ public record CreateCampaignDraftRequest(
     }
 
     static JsonNode object(byte[] body, int size) {
+        JsonNode node = object(body);
+        if (node.size() != size) throw invalid();
+        return node;
+    }
+
+    static JsonNode object(byte[] body) {
         try {
             JsonNode node = JSON.readTree(body);
-            if (node == null || !node.isObject() || node.size() != size) throw invalid();
+            if (node == null || !node.isObject()) throw invalid();
             return node;
         } catch (JacksonException ex) {
             throw invalid();

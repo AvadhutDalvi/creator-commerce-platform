@@ -1,8 +1,8 @@
 # Campaigns API
 
-The [accepted campaign backend](../development-status.md#campaigns-and-roadmap) supports owner draft management and reads (C1 and C1-R1), direct publication (C2) and [creator discovery](#creator-campaign-discovery) (C3). Administrators approve Business Verification applications. Individual campaigns do not require administrator approval.
+The [accepted campaign backend](../development-status.md#campaigns-and-roadmap) supports owner draft management and reads (C1 and C1-R1), direct publication (C2), [creator discovery](#creator-campaign-discovery) (C3) and [campaign applications](#campaign-applications) (C4 and C4-R1). Administrators approve Business Verification applications. Individual campaigns do not require administrator approval.
 
-Send `Authorization: Bearer <JWT>` on every request. The five business routes require `BUSINESS_OWNER`. The two discovery routes require `CREATOR`. Both paths reload the persisted account.
+Send `Authorization: Bearer <JWT>` on every request. The seven `/api/business/` routes require `BUSINESS_OWNER` and the five singular `/api/creator/` routes require `CREATOR`. All check persisted identity.
 
 | Method | Path | Success | Response data |
 | --- | --- | --- | --- |
@@ -13,8 +13,13 @@ Send `Authorization: Bearer <JWT>` on every request. The five business routes re
 | POST | `/api/business/campaigns/{campaignId}/publish` | 200 | Published campaign detail |
 | GET | `/api/creator/campaigns` | 200 | Page of discoverable campaign summaries |
 | GET | `/api/creator/campaigns/{campaignId}` | 200 | Discoverable campaign detail |
+| POST | `/api/creator/campaigns/{campaignId}/applications` | 201 | Created application |
+| GET | `/api/creator/applications` | 200 | Page of own application summaries |
+| GET | `/api/creator/applications/{applicationId}` | 200 | Own application detail |
+| GET | `/api/business/campaigns/{campaignId}/applications` | 200 | Page of applicant summaries |
+| GET | `/api/business/campaigns/{campaignId}/applications/{applicationId}` | 200 | Applicant detail for this campaign |
 
-Use a campaign UUID for `{campaignId}`. For business requests, the backend derives the business profile from the authenticated user. Ownership is immutable. Both owner GET operations include all persisted statuses, even when a category has since become inactive. Only `DRAFT` is editable. See the [persisted statuses and V17 schema](../database/database-design.md#71-campaigns).
+Use a campaign UUID for `{campaignId}`. For business requests, the backend derives the business profile from the authenticated user. Ownership is immutable. The two owner campaign reads (list and detail) include all persisted statuses, even when a category has since become inactive. Only `DRAFT` is editable. See the [persisted statuses and V17 schema](../database/database-design.md#71-campaigns).
 
 ## Eligibility
 
@@ -146,7 +151,7 @@ Repeated publication returns 409 even with the latest version. After an uncertai
 
 ## Responses and pagination
 
-The following fields, pagination and errors apply to the **business-owner endpoints**. The `ApiResponse` envelope has `success` (boolean), `message` (string), `data` (operation result or null on error) and `timestamp` (instant).
+The following fields, pagination and errors apply to the **five C1 and C2 business-owner endpoints**. The `ApiResponse` envelope has `success` (boolean), `message` (string), `data` (operation result or null on error) and `timestamp` (instant).
 
 - **Detail** returns `id` (UUID), `title`, `description`, `category`, `budgetMinor`, `currency`, `maxCreators`, `startDate`, `endDate`, `status`, `version`, `createdAt`, `updatedAt` and nullable `publishedAt`. Campaign timestamps include an offset. The nested `category` contains `id` (UUID), `name`, `slug` and `active` (boolean).
 - **Page** returns `items` (array of summaries), `page`, `size`, `totalElements` and `totalPages`. Each summary contains the detail fields except `description` and `publishedAt`. An empty page has `items: []`.
@@ -166,7 +171,7 @@ The following fields, pagination and errors apply to the **business-owner endpoi
 
 ## Request handling and transactions
 
-**Business-owner path.** The [campaign module](../../backend/src/main/java/com/creatorcommerce/platform/campaign/) runs inside the Spring Boot modular monolith. JWT authentication and role authorization precede the controller's body read. For draft creation, replacement and publication, `BusinessCampaignController` rejects a declared length over **65,536 bytes** before opening the stream. It independently reads at most **65,537 bytes** to detect overflow, including unknown-length and chunked bodies. Exactly 65,536 bytes are allowed. Overflow returns 413 in the API envelope before JSON parsing or mutation. This application limit leaves proxy limits, network buffering, connection draining, rate limiting and slow-client protection to infrastructure.
+**Business-owner path.** The [campaign module](../../backend/src/main/java/com/creatorcommerce/platform/campaign/) runs inside the Spring Boot modular monolith. JWT authentication and role authorization precede the controller's body read. For draft creation, replacement and publication, `BusinessCampaignController` via `CampaignRequestBodyReader` rejects a declared length over **65,536 bytes** before opening the stream. It independently reads at most **65,537 bytes** to detect overflow, including unknown-length and chunked bodies. Exactly 65,536 bytes are allowed. Overflow returns 413 in the API envelope before JSON parsing or mutation. This application limit leaves proxy limits, network buffering, connection draining, rate limiting and slow-client protection to infrastructure.
 
 The create, update and publication request DTOs parse and validate the complete body before the write transaction. `CampaignActorResolver` checks the principal UUID and authority, reloads the active business owner through the identity module and resolves the associated business profile. `CampaignRepository` scopes reads and write locks to that profile. `CampaignMapper` builds detail and summary DTOs within the transaction.
 
@@ -353,3 +358,105 @@ Errors rely on existing Spring Security defaults. Embedded HTTP checks observed 
 ### Discovery transaction
 
 After method authorization and parsing, `CampaignDiscoveryService` checks persisted eligibility, captures one India business date, queries the catalog and maps DTOs in a read-only PostgreSQL `REPEATABLE_READ` transaction. Content and count use the same snapshot, date and filters. A request in flight can finish on its earlier view after a concurrent commit. A fresh request sees changes committed before its snapshot.
+
+## Campaign applications
+
+### Access and eligibility
+
+All five C4 routes require a valid principal UUID, the matching authority, an existing active account with the same persisted role and its associated profile. A JWT claim alone cannot establish access. Use canonical UUIDs for both path identifiers.
+
+| Operation | Current C3 visibility required | Server-enforced scope |
+| --- | --- | --- |
+| Creator POST | Yes | Creator profile resolved from the principal, campaign from the URL |
+| Creator list and detail | No | Only the caller’s own applications |
+| Business applicant list | No | Campaign owned by the caller’s business profile |
+| Business applicant detail | No | Owned campaign and application belonging to that campaign |
+
+Submission rechecks the complete [discovery predicate](#creator-campaign-discovery) even after a successful GET. Creator Verification, YouTube or other social connections, categories and extra profile completeness are unnecessary. One application is allowed per creator profile and campaign across **all** statuses. An eligible first submission returns 201, an eligible duplicate 409. A hidden campaign returns 404 even on retry.
+
+Historical reads survive expiry, campaign status changes and loss of discovery or Business Verification eligibility. Creators retain their own history even if the publisher is deactivated. The requesting business owner must still be active and own the campaign. Continued Business Verification approval is unnecessary.
+
+### Submit an application
+
+`POST /api/creator/campaigns/{campaignId}/applications` requires `Content-Type: application/json` and one object. Only `message` is permitted. Identity, ownership, IDs, status, timestamps, compensation and currency cannot be supplied.
+
+```json
+{
+  "message": "I would like to collaborate with your business."
+}
+```
+
+Both `{}` and `{"message": null}` are valid. An empty body, root null, other non-object roots, unknown or duplicate properties, trailing JSON and non-string non-null values are invalid.
+
+1. Authentication and method-role authorization precede application body reading. After path and parameter checks, the reader rejects declared lengths above 65,536 bytes and reads at most 65,537 bytes to detect overflow, including chunked input. Exactly 65,536 bytes are allowed. Oversized input returns 413 even if malformed. This limit bounds body bytes only. Process memory, infrastructure buffering and slow-client handling are separate concerns.
+2. C4-R1’s `CreateCampaignApplicationRequest` decodes the entire bounded array with Java’s UTF-8 decoder set to `REPORT` for malformed and unmappable input. Literal NUL is rejected before Jackson can auto-detect ordinary UTF-16 or UTF-32 JSON. The shared strict parser receives the original bytes, preserving valid UTF-8 BOM support. The shared reader, parser, Jackson dependencies and C1/C2 encoding behavior were unchanged by C4-R1.
+3. Validate decoded plain text, including JSON escapes. Reject NUL and malformed surrogates. Convert CRLF and lone CR to LF. Trim C1 edge characters (Java whitespace, space characters and U+0085). Omitted, null, empty and whitespace-only messages persist as null. Preserve internal spaces, tabs and LF. Reject other remaining ISO controls. Allow at most **1,000 normalized Unicode code points**, including supplementary characters. This limit applies to new requests only.
+4. Only valid requests reach the submission service. Malformed UTF-8 returns 400 with `Invalid campaign application request`. Reviewed fixed-length and chunked regressions found no resulting application or submission audit writes.
+
+**Illustrative 201 response** in the shared `ApiResponse<T>` envelope
+
+```json
+{
+  "success": true,
+  "message": "Campaign application submitted",
+  "data": {
+    "id": "6e4104ca-54cc-47be-a7c1-d8b6a946bc53",
+    "campaignId": "2d326421-54bc-454d-8b17-e611b944c389",
+    "status": "PENDING",
+    "message": "I would like to collaborate with your business.",
+    "appliedAt": "2027-02-02T09:00:00.123456Z"
+  },
+  "timestamp": "2027-02-02T09:00:00.140Z"
+}
+```
+
+All five successes set `Cache-Control: private, no-store, max-age=0`. Creation also sets `Location: /api/creator/applications/{applicationId}` using the persisted ID, here `/api/creator/applications/6e4104ca-54cc-47be-a7c1-d8b6a946bc53`.
+
+### Response fields and privacy
+
+| Operation | Envelope message | Exact data fields (item fields for lists) |
+| --- | --- | --- |
+| Create | Campaign application submitted | `id`, `campaignId`, `status`, `message`, `appliedAt` |
+| Creator list | Campaign applications retrieved | `id`, `campaignId`, `campaignTitle`, `businessName`, `status`, `appliedAt` |
+| Creator detail | Campaign application retrieved | Creator summary plus `message` |
+| Business list | Campaign applicants retrieved | `id`, `campaignId`, `creator`, `status`, `appliedAt` |
+| Business detail | Campaign applicant retrieved | Business summary plus `message` |
+
+`id` is the application UUID. `appliedAt` is an offset timestamp. The nullable application message appears only on creation and detail. Summaries omit it. Current presentation fields can change without removing historical rows. No application-time profile snapshots are stored.
+
+- Unavailable, blank or unsuitable campaign titles and unavailable or blank business names may be null. An inactive or demoted publisher hides the business name.
+- `creator` is null for unavailable, inactive or demoted applicants. Otherwise it contains only nullable `username` and `profileImageUrl`.
+- No user UUIDs, private contact fields, verification information or documents, OAuth tokens, provider account IDs, compensation, currency, social statistics, bio, location, categories, internal audit or mutation metadata are returned. Free text can contain personal information supplied voluntarily.
+
+### Application pagination
+
+Only the two lists accept query parameters. `page` defaults to 0 and `size` to 20. Use nonnegative ASCII decimal integers, including leading zeros. Size must be 1–50 and `page × size` at most 10,000 inclusive. Repeated or unknown keys, invalid numbers, overflow and excessive offsets return 400. Details and POST reject all application-defined query parameters.
+
+List data contains exactly `items`, `page`, `size`, `totalElements` and `totalPages`. Results use `ORDER BY a.applied_at DESC, a.id DESC` with UUID as deterministic tie-breaker. Exact scoped counts and long-integer ceiling division (`Math.ceilDiv`) give safe totals. Empty and beyond-range pages return 200 with an empty array and matching totals. No search, custom sorting, status filters or ranking. Additional indexes and representative-load optimization remain deferred.
+
+### Application errors
+
+| HTTP | Condition and domain message where applicable |
+| --- | --- |
+| 400 | Invalid UUID, query parameters, body or UTF-8 — `Invalid campaign application request` |
+| 401 | Missing, invalid or expired JWT |
+| 403 | Wrong authority or missing, inactive or demoted persisted account |
+| 404 | `Creator profile not found` or `Business profile not found` |
+| 404 | `Campaign not found` for unknown or hidden submission targets and missing or foreign campaigns on applicant lists |
+| 404 | `Campaign application not found` for unavailable or foreign details, including campaign/application mismatches |
+| 409 | `Campaign application already exists` for the targeted eligible duplicate |
+| 413 | `Campaign request exceeds 65536 bytes` |
+| 415 | `Unsupported media type` |
+| 500 | Unexpected persistence or audit failure — `An unexpected error occurred` |
+
+Transport rejection and MVC mapping can precede controller checks. These rules do not specify universal precedence for simultaneous failures.
+
+### Application transactions and lifecycle
+
+`CampaignApplicationSubmissionService` resolves the creator in read-write `READ_COMMITTED`, takes a shared campaign lock, locks users in UUID order then creator and business profiles, and revalidates participants under lock. Shared locks allow different creators to apply concurrently. They do not guarantee deadlock freedom.
+
+After these waits and before conditional insertion, the server captures one UTC instant truncated to microseconds. It supplies the `Asia/Kolkata` date, both application timestamps and the audit timestamp. A subsequent uniqueness wait neither resets expiry evaluation nor changes that instant. It does not establish commit order.
+
+The [conditional insert and mandatory audit](../database/database-design.md#72-applications) commit atomically. Only the campaign/creator conflict maps to 409. Each historical GET uses one read-only `REPEATABLE_READ` snapshot for identity, ownership, projections and applicable counts. Separate requests may differ. Reads produce no submission event.
+
+New rows are `PENDING` without compensation. `ACCEPTED`, `REJECTED` and `WITHDRAWN` remain readable historical values. `maxCreators` does not cap applicants. No slots are reserved. Editing, withdrawal, acceptance, rejection, matching, shortlisting, selection, communication, negotiation, collaboration and payments remain outside C4.

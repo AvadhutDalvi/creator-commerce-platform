@@ -13,13 +13,12 @@ import org.springframework.http.MediaType;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
-import java.io.IOException;
+import static com.creatorcommerce.platform.campaign.controller.CampaignRequestBodyReader.readBody;
 
 @RestController
 @RequestMapping("/api/business/campaigns")
 @PreAuthorize("hasRole('BUSINESS_OWNER')")
 public class BusinessCampaignController {
-    private static final int MAX_BODY_BYTES = 65_536;
     private final CampaignDraftService drafts;
     private final CampaignQueryService queries;
     private final CampaignPublicationService publications;
@@ -72,22 +71,7 @@ public class BusinessCampaignController {
         }
     }
 
-    // Read inside the authorized method. A single extra byte distinguishes an exact fit from overflow.
-    private static byte[] readBody(HttpServletRequest request) {
-        if (request.getContentLengthLong() > MAX_BODY_BYTES) throw new BodyTooLarge();
-        try {
-            byte[] body = request.getInputStream().readNBytes(MAX_BODY_BYTES + 1);
-            if (body.length > MAX_BODY_BYTES) throw new BodyTooLarge();
-            if (body.length == 0) throw new IllegalArgumentException("Invalid campaign request");
-            return body;
-        } catch (IOException ex) {
-            throw new IllegalArgumentException("Invalid campaign request");
-        }
-    }
-
-    private static final class BodyTooLarge extends RuntimeException {}
-
-    @ExceptionHandler(BodyTooLarge.class)
+    @ExceptionHandler(CampaignRequestBodyReader.BodyTooLarge.class)
     @ResponseStatus(HttpStatus.PAYLOAD_TOO_LARGE)
     public ApiResponse<Void> oversized() {
         return ApiResponse.error("Campaign request exceeds 65536 bytes");
