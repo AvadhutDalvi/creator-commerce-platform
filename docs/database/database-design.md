@@ -5,7 +5,7 @@
 > **Persistence:** Spring Data JPA / Hibernate and Spring `JdbcTemplate`\
 > **Schema management:** Flyway  
 > **Primary key strategy:** UUID  
-> **Original design draft** — 1 November 2026. Campaign sections reflect accepted C1 through C4-R1 on Flyway V1–V18. Later marketplace workflows remain design proposals.
+> **Original design draft** — 1 November 2026. Campaign sections reflect accepted C1 through C5-R2 on V1–V18. The workflow ends at confirmed terms. Execution, reviews, payments and notification processing remain design proposals.
 
 ---
 
@@ -21,7 +21,7 @@ The design covers both implemented and future marketplace workflows.
 4. Creator applications.
 5. Collaboration creation and offer negotiation.
 6. Mutual offer acceptance and campaign-budget commitment.
-7. Payment collection through Razorpay Checkout test mode.
+7. Future payment collection through Razorpay Checkout test mode.
 8. Deliverable submission, review, and revision.
 9. Basic dispute recording.
 10. Reviews and platform notifications.
@@ -58,7 +58,7 @@ This is a design specification. It is not a Flyway migration or a JPA implementa
 | File storage | Private object storage; database stores references |
 | Background processing | PostgreSQL-backed worker using the outbox table |
 | Message broker | RabbitMQ deferred |
-| Payment integration | Razorpay Checkout test mode |
+| Payment integration | Planned Razorpay Checkout test mode |
 | Creator payout | Manual/outside the platform; no automated payout in MVP |
 
 ## 4. MVP module and table inventory
@@ -316,7 +316,7 @@ Stores administrator decisions. Each review decision is preserved as a separate 
 
 ### 7.1 `campaigns`
 
-The [campaign API](../api/campaigns.md) supports complete drafts and owner reads (C1 and C1-R1), direct publication (C2) and read-only creator discovery (C3). C4 and C4-R1 add creator applications and read-only applicant management. Commitments remain future work.
+The [campaign API](../api/campaigns.md) supports complete drafts and owner reads (C1 and C1-R1), direct publication (C2) and read-only creator discovery (C3). C4 and C4-R1 add creator applications and read-only applicant management. C5 adds immutable proposals, mutual agreement and commitment checks.
 
 | Column | PostgreSQL type | Rules / purpose |
 |---|---|---|
@@ -403,24 +403,14 @@ After method authorization and parsing, the service opens one read-only PostgreS
 
 Changes committed after the snapshot appear on subsequent requests. Expiry affects visibility without updating status, version, publication time or modification time. Discovery writes no campaign, verification or audit records and schedules no closure.
 
-#### Application eligibility and future commitments
+#### Application eligibility and commitments
 
-C4 reuses all C3 visibility checks at insertion. Applications consume neither capacity nor budget. Commitment and cancellation rules below describe future work.
+C4 reuses all C3 visibility checks at insertion. Applications and open offers consume neither capacity nor budget.
 
 - Only `PUBLISHED` campaigns accept new applications.
 - `PAUSED` and `CLOSED` campaigns do not accept new applications.
 - Pause, closure, deletion, republication, reporting and administrative moderation are outside the accepted campaign scope.
-- Campaign budget means total confirmed commitments, not only payments already captured.
-- Cancellation must update the collaboration status and release capacity in the same transaction.
-
-**Future campaign capacity calculation**
-
-- CONFIRMED, IN_PROGRESS, and COMPLETED collaborations count towards the campaign's committed budget and creator limit.
-- CANCELLED collaborations do not count towards either limit.
-- The committed amount is taken from the mutually accepted offer version.
-- When a collaboration is cancelled, its committed budget and creator slot are released.
-- Cancellation and capacity release must happen in the same database transaction.
-- New confirmations must check both limits atomically to prevent overbooking.
+- At C5 confirmation the [commitment query](#84-confirmation-and-campaign-budget-transaction) enforces both limits. Declining an open offer releases nothing. Cancellation after confirmation is outside C5.
 
 ### 7.2 `applications`
 
@@ -451,7 +441,7 @@ After participant lock waits, one UTC instant truncated to microseconds determin
 
 A materialized eligible campaign query drives `INSERT … SELECT` with `ON CONFLICT ON CONSTRAINT uq_applications_campaign_creator DO NOTHING`. No eligible row means 404 even for previous applicants. An eligible row without an inserted result means 409. Other constraint failures are outside that mapping. `RETURNING` supplies the persisted creation projection for the [mandatory event](#112-audit_events) and response. A duplicate creates no event.
 
-C4 creates only `PENDING`. All four statuses are readable. Separate read-only `REPEATABLE_READ` requests scope projections and counts to the current eligible creator’s applications or an active owner’s campaign without reapplying discovery or verification gates. Expiry and unavailable presentation fields preserve history. There are no application transitions, compensation proposals, slot reservations or automatic collaborations.
+C4 creates only `PENDING`. All four statuses are readable. Separate read-only `REPEATABLE_READ` requests scope projections and counts to the current eligible creator’s applications or an active owner’s campaign without reapplying discovery or verification gates. Expiry and unavailable presentation fields preserve history. Applying creates no collaboration or compensation proposal. Only C5 confirmation sets `ACCEPTED`.
 
 V1–V17 remain unchanged. Fresh PostgreSQL 17 and V17-to-V18 disposable upgrade tests preserved historical compensation, a 5,000-character proposal and linked collaborations on upgrade. No V19 exists. Persistent migration locking and deployment rehearsal remain unverified.
 
@@ -459,13 +449,13 @@ V1–V17 remain unchanged. Fresh PostgreSQL 17 and V17-to-V18 disposable upgrade
 
 ### 8.1 `collaborations`
 
-V4 defines storage. Application acceptance and negotiation are future workflows. The proposed initial collaboration status is `NEGOTIATING`.
+[V4](../../backend/src/main/resources/db/migration/V4__create_collaborations_and_negotiations.sql) supplies storage for the [accepted C5 workflow](../api/campaigns.md#structured-negotiation). Only the business owner may initiate against a pending applicant. Creation starts `NEGOTIATING`. Agreement confirms terms and accepts the application together. Decline sets `CANCELLED` and leaves the application pending. No reopening. C5 reads historical `IN_PROGRESS` and `COMPLETED` commitments without implementing those transitions.
 
 | Column                     | PostgreSQL type | Rules / purpose |
 |----------------------------|---|---|
 | `id`                       | UUID | Primary key |
-| `application_id`           | UUID | NOT NULL; UNIQUE FK to `applications.id` |
-| `creator_profile_id`       | UUID | NOT NULL; FK to `creator_profiles.id` |
+| `application_id` | UUID | NOT NULL, UNIQUE, part of the composite application FK |
+| `creator_profile_id` | UUID | NOT NULL, paired with application ID to reference the application's creator |
 | `business_profile_id`      | UUID | NOT NULL; FK to `business_profiles.id` |
 | `status`                   | VARCHAR(30) | NOT NULL; collaboration lifecycle |
 | `current_offer_version_id` | UUID | Nullable FK to `offer_versions.id`; current negotiation version |
@@ -473,7 +463,7 @@ V4 defines storage. Application acceptance and negotiation are future workflows.
 | `completed_at`             | TIMESTAMPTZ | Nullable |
 | `created_at`               | TIMESTAMPTZ | NOT NULL |
 | `updated_at`               | TIMESTAMPTZ | NOT NULL |
-| `reviews_reveal_at`         | TIMESTAMPTZ | Nullable; deadline after which submitted reviews become visible
+| `reviews_reveal_at`         | TIMESTAMPTZ | Nullable; deadline after which submitted reviews become visible |
 
 **Collaboration statuses**
 
@@ -488,9 +478,8 @@ V4 defines storage. Application acceptance and negotiation are future workflows.
 - Unique `application_id`: at most one collaboration per application.
 - Index on `(creator_profile_id, status)`.
 - Index on `(business_profile_id, status)`.
-- V4 uses `fk_collaborations_application_creator` to match the application and creator, and a trigger to check the campaign business on collaboration insert or relevant update. Future services must also validate participants and acceptance.
-- `current_offer_version_id` is nullable until the first offer is created.
-- Future design links collaboration creation to application acceptance.
+- `fk_collaborations_application_creator` references `applications(id, creator_profile_id)`. The business profile has a separate FK. Before insertion or an update naming `application_id` or `business_profile_id`, `trg_validate_collaboration_business` calls `validate_collaboration_business()`, locks the associated campaign (`FOR UPDATE OF c`) and rejects missing or mismatched ownership. It does not fire on an independent application reassignment.
+- `current_offer_version_id` is initially nullable. `fk_collaborations_current_offer` pairs it with collaboration ID to reference `offer_versions(collaboration_id, id)`. The service sets it before initiation commits.
 - The campaign is reached through `collaborations -> applications -> campaigns`; `campaign_id` is intentionally not duplicated in this table.
 
 ### 8.2 `offer_versions`
@@ -501,7 +490,7 @@ Stores every initial offer and counteroffer as a separate version. The negotiate
 |---|---|---|
 | `id` | UUID | Primary key |
 | `collaboration_id` | UUID | NOT NULL; FK to `collaborations.id` |
-| `version_number` | INTEGER | NOT NULL; sequential within collaboration |
+| `version_number` | INTEGER | Positive and unique per collaboration. C5 enforces sequential numbering. |
 | `parent_version_id` | UUID | Nullable self-FK to preceding offer version |
 | `created_by_user_id` | UUID | NOT NULL; FK to `users.id` |
 | `amount_minor` | BIGINT | NOT NULL; positive amount |
@@ -522,21 +511,19 @@ Stores every initial offer and counteroffer as a separate version. The negotiate
 - CHECK `revision_limit BETWEEN 0 AND 2`.
 - Index on `(collaboration_id, version_number DESC)`.
 - The parent offer, if present, must belong to the same collaboration.
-- Either participant may initiate an offer or counteroffer.
-- Future offer creation must accommodate C4 applications with no proposed amount.
-- A new proposal creates a new row and points to the previous version through `parent_version_id`.
-- The collaboration's `current_offer_version_id` points to the current version.
-- Offer terms are immutable after insertion. A new proposal must create a new version.
-- The current offer expires seven calendar days after creation by default. Expired offers cannot be accepted; a new version may be created.
-- A superseded version cannot be accepted.
-- Offer lifecycle (current, superseded, expired, mutually accepted) can be derived from the current-version pointer, `expires_at`, and acceptance rows. Avoid maintaining a mutable status that can conflict with those facts unless a later implementation need justifies it.
-- `deliverables_snapshot` is the source of agreed deliverable terms when the offer is mutually accepted.
-- collaborations.current_offer_version_id must reference an offer version belonging to that same collaboration.
-- offer_versions.created_by_user_id must belong to either the creator or business owner participating in that collaboration.
+- The composite parent FK references `(collaboration_id, id)`. PostgreSQL enforces membership. The service requires version 1 with no parent and later versions linked to the immediate predecessor. The current pointer must select the latest version for actions.
+- The service appends immutable versions. Only the recipient can counter a live version. At expiry either eligible participant can replace it. Each version carries server-set INR and integer paise within campaign budget. C4 proposed compensation can remain null under V18. The service leaves work dates, usage rights and payment terms unset.
+- A proposal stores `revision_limit` separately for each deliverable's entitlement. The server writes one versioned `deliverables_snapshot` JSONB object per offer, for example
+
+```json
+{"schemaVersion":1,"deliverables":[{"title":"Demo","description":"Publish one product walkthrough."}],"note":null}
+```
+
+The note key is present even when null. The API validates 1–10 items and normalized text. Unrecognized historical shapes, unsupported fields or oversized stored terms (over 150,000 bytes of JSONB text) suppress structured terms on reads. No raw fallback or automatic conversion. Offer-state labels are derived. V4 alone does not enforce immutable terms, exact chronology or participant assent.
 
 ### 8.3 `offer_acceptances`
 
-Stores each participant's explicit acceptance of a particular offer version.
+Stores the proposer's assent on submission and the recipient's explicit acceptance on confirmation. Each references one immutable version.
 
 | Column | PostgreSQL type | Rules / purpose |
 |---|---|---|
@@ -554,24 +541,40 @@ Stores each participant's explicit acceptance of a particular offer version.
 - Both participants must accept the exact same current offer version.
 - An acceptance of an older version does not count toward confirmation of a newer version.
 - The offer must not be expired or superseded when accepted.
-- The second valid acceptance triggers the confirmation transaction and campaign-budget check.
+- Before inserting the second assent, the transaction checks eligibility, expiry, capacity and budget. C5 verifies the exact two participant IDs before confirmation.
 
 ### 8.4 Confirmation and campaign-budget transaction
 
-When the second participant accepts the current offer, the backend must perform the confirmation operation transactionally:
+**Write ordering.** Parameterized JDBC runs inside a service `READ_COMMITTED` transaction. The campaign lock serializes competing confirmations across different applications that might otherwise spend the same remaining budget or slot.
 
-1. Lock the relevant campaign row (or use an equivalent serializable/atomic reservation strategy).
-2. Verify that the application is accepted and the collaboration is still negotiating.
-3. Verify that the offer is the current version and has not expired.
-4. Verify that both participants accepted that exact offer version.
-5. Calculate existing confirmed commitments for the campaign.
-6. Check that the new commitment will not exceed `campaigns.budget_minor` and that `max_creators` is not exceeded.
-7. Confirm the collaboration and record `confirmed_at`.
-8. Create the one payment obligation using the accepted offer amount and currency.
+1. Resolve the active persisted actor, profile and participant-scoped binding. Take `FOR UPDATE` on the campaign first. Lock both users in UUID order and then creator and business profiles `FOR SHARE`. Lock the application and existing collaboration `FOR UPDATE`, then the current offer `FOR SHARE` if present.
+2. Recheck caller activity, role, ownership and the original binding. Sample one UTC instant truncated to microseconds after lock waits. Use its `Asia/Kolkata` date for C3 eligibility and add seven local calendar days for expiry. Initiation, new offers and acceptance require both eligible participants and current visibility. Historical reads and structurally valid decline still require an authorized caller and consistent association, even after counterparty or campaign eligibility loss.
+3. For existing negotiations require the expected current UUID, latest version, intact chain, pending application and exactly one valid proposer assent. R1 binds the proposer timestamp to the exact offer and author. It must be at or after creation, before expiry and no later than the protected decision. Only the recipient may accept before expiry.
+4. On acceptance execute an independent, fresh post-lock statement. Count each `CONFIRMED`, `IN_PROGRESS` or `COMPLETED` agreement once and sum its current amount without joining multiple assent rows. Exclude `NEGOTIATING` and `CANCELLED`. Reject invalid commitments. Convert the exact sum to `BigInteger` and require `used + candidate <= budget_minor` and `slots < max_creators`. Exhaustion returns 409 before recipient assent.
+5. Insert recipient assent, verify the pair and guard the transition by current offer, status and absent confirmation/completion. Update collaboration and pending application together. Each mutation requires [one transactional audit](#c5-audit-events). Any failure rolls back the transaction, including newly inserted offers or assent. Compensation is committed in paise. No payment obligation, escrow or deliverable row is created.
 
-If any check fails, the transaction must roll back. Pending negotiations do not reserve campaign budget. If payment later fails, the commitment remains until the collaboration is cancelled or another agreed cleanup policy is implemented.
+**Historical association (R1).** The aggregate considers the current campaign and correlated `EXISTS` evidence from retained C4 `CAMPAIGN_APPLICATION_SUBMITTED` events identifying the original campaign. Duplicate consistent events cannot multiply counts. Compare the submitting actor and campaign ID to current ownership with null-safe checks. Contradictory reassignment invalidates relevant commitments on both sides instead of silently freeing the original campaign. Malformed relevant evidence fails closed. Absent legacy submission evidence permits current association subject to other binding checks. Publication actors, participant IDs, offer authors and assent identities also constrain access. V4 and V7 cannot establish universal historical ownership after arbitrary external SQL changes.
+
+**Lifecycle evidence (R1 and R2).** Each participant GET uses read-only `REPEATABLE_READ` for binding, projections and counts within that request. Open negotiations require no terminal event. A supported decline requires a single matching decline event with correct pointer, status and time. Both branches require `PENDING` and null `confirmed_at` and `completed_at`. Guarded pointer advancement and terminal writes also require both timestamps absent. Persisted incompatible completion blocks counters, replacements, acceptance and decline (409). Authorized reads retain actual status and return `HISTORICAL` instead of `CURRENT`, `EXPIRED` or `DECLINED`. This concerns historical data integrity. No client exploit or automatic repair is established.
+
+Agreements require accepted application, current latest positive INR offer, timely confirmation, two valid participant assents and no contradictory terminal evidence. Valid completed commitments with either populated or null legacy `completed_at` count and can show `AGREED`. The pre-confirmation restriction does not apply to them.
+
+#### C5 audit events
+
+`NegotiationAudit.record` requires an existing transaction (`MANDATORY`). The parameterized V7 insert uses the persisted caller's user UUID, protected server timestamp and JSONB metadata. IP is unset. Exactly one affected row is required. No separate acceptance event exists.
+
+| Action | Entity type and ID | Metadata keys |
+|---|---|---|
+| `NEGOTIATION_INITIATED` | `COLLABORATION`, new collaboration ID | `applicationId`, `offerVersionId`, `versionNumber` (1) |
+| `NEGOTIATION_OFFER_CREATED` | `OFFER_VERSION`, new counter or replacement ID | `collaborationId`, `parentOfferId`, `versionNumber` |
+| `COLLABORATION_CONFIRMED` | `COLLABORATION`, negotiation ID | `applicationId`, `offerVersionId`, `versionNumber`, `status` (`CONFIRMED`) |
+| `NEGOTIATION_DECLINED` | `COLLABORATION`, negotiation ID | `currentOfferId`, `status` (`CANCELLED`) |
+
+The generic entity reference has no domain FK. Exactly one insert on the supported path does not confer database-wide audit uniqueness (C2-07).
 
 ## 9. Module 5 — Deliverables, Revisions, Disputes, and Reviews
+
+This section describes schema and future workflows. C5 records terms only.
 
 ### 9.1 `deliverables`
 
@@ -730,6 +733,8 @@ Stores post-collaboration reviews between the two participants.
 - Reviews can only be submitted after the collaboration reaches COMPLETED. The reviewer and reviewee must be the two participants in that collaboration.
 ## 10. Module 6 — Payments
 
+Payment tables support future work. The following processing rules are design proposals.
+
 ### 10.1 `payment_obligations`
 
 Represents the one full-amount payment due for a confirmed collaboration.
@@ -820,7 +825,7 @@ Stores webhook events received from the payment provider for idempotent processi
 
 ### 10.4 Payment boundary
 
-- MVP demonstrates Razorpay Checkout in test mode.
+- Razorpay Checkout test mode remains planned.
 - This is payment collection integration, not escrow or a guarantee of creator funds.
 - The platform does not hold a creator wallet or automatically transfer money to creators.
 - Creator payout is manual/outside the platform initially.
@@ -874,7 +879,7 @@ Stores important user and system actions for traceability.
 - Index on `(entity_type, entity_id, created_at DESC)`.
 - Index on `(actor_user_id, created_at DESC)`.
 - Preserve audit history in application design. V7 does not enforce universal immutability or publication-event uniqueness.
-- Implemented events include verification evidence access, decisions, campaign publication and creator application submission. Auditing moderation, offers, payments, deliverables, disputes and collaboration changes remains future work.
+- Implemented events include verification access and decisions, campaign publication, application submission and the [four C5 actions](#c5-audit-events). Execution and payment audits remain future work.
 - Do not record passwords, tokens, payment credentials, private document contents, or other secrets in `metadata`.
 - Avoid recording every page view or read operation.
 
@@ -990,18 +995,18 @@ These rules must be protected by a combination of database constraints, transact
 7. Eligible owners publish directly after Business Verification approval. Eligible creators can discover qualifying publications.
 8. Application submission rechecks the complete current discovery predicate.
 9. One application per creator profile and campaign across all statuses, independent of `maxCreators`.
-10. Acceptance and negotiation remain future workflows. Applying creates no collaboration.
+10. Applying creates no collaboration. Confirmation changes the application to `ACCEPTED`.
 
 ### Negotiation and budget
 
-11. One collaboration per accepted application.
-12. Either participant can initiate or counter an offer.
+11. At most one collaboration per application, initiated by its campaign owner while pending.
+12. Only the recipient may counter a live version. Either eligible participant may replace an expired one.
 13. Offer versions are immutable; every counteroffer creates a new version.
 14. An offer expires after seven calendar days by default.
 15. Both participants must accept the same current, unexpired offer version.
 16. Pending negotiations do not reserve campaign budget.
 17. Campaign budget and maximum creator count are checked atomically at mutual acceptance.
-18. If payment later fails, the confirmed commitment remains until the collaboration is cancelled or a future cleanup policy is implemented.
+18. C5 stops at confirmation. Execution and financial rules below are future design.
 
 ### Deliverables and disputes
 
@@ -1034,7 +1039,7 @@ These rules must be protected by a combination of database constraints, transact
 
 ## 14. Transaction boundaries and concurrency-sensitive operations
 
-Publication, discovery and the two C4 operations are implemented. Rows starting with acceptance describe future transaction requirements.
+Publication, discovery, application operations and negotiation through confirmation are implemented. Payment and subsequent rows describe future requirements.
 
 | Operation | Required protection |
 |---|---|
@@ -1042,11 +1047,12 @@ Publication, discovery and the two C4 operations are implemented. Rows starting 
 | Discover campaigns (C3) | Share one read-only snapshot across creator eligibility, date capture, projections and matching count. See [observed query counts](../development-status.md#accepted-c3-verification-baseline). |
 | Submit application (C4) | Revalidate locked participants, conditionally insert and audit in one read-write transaction |
 | Read applications (C4) | Resolve identity, ownership, data and totals within one read-only snapshot |
-| Accept application and create collaboration | Atomic status change and collaboration creation; unique `application_id` protects against duplicates |
-| Create offer version and update current pointer | Atomic insert and pointer update; prevent stale concurrent offers |
-| Accept offer | Lock/check current version, expiry, participant, and duplicate acceptance |
-| Confirm collaboration and reserve campaign budget | Lock campaign row or equivalent serializable/atomic strategy; enforce budget and creator cap |
-| Create payment obligation | Same confirmation transaction; unique collaboration FK prevents duplicates |
+| Initiate | Pending application, unique collaboration, initial version, assent, pointer and audit together |
+| Counter or replace | Guard current pointer, append version and proposer assent, advance and audit atomically |
+| Confirm | Serialize by campaign, check both limits, record recipient assent, confirm, accept application and audit |
+| Decline | Guard open version, cancel negotiation and audit, leaving application pending |
+| Read negotiations | One read-only snapshot per request |
+| Create payment obligation (future) | Unique collaboration FK prevents duplicates. C5 creates none. |
 | Process payment webhook | Verify signature, deduplicate provider event, update attempt and obligation atomically |
 | Request revision | Check participant, submission state, and remaining revision limit atomically |
 | Automatic approval | Lock/check submission and ensure no open applicable dispute before approval |
@@ -1093,14 +1099,14 @@ In addition to primary-key and unique indexes described in each table:
 
 The original draft listed these checks before the first migration. Consult V1–V18 for implemented constraints and the [current roadmap](../development-status.md#campaigns-and-roadmap) for workflow status.
 
-1. **Collaboration participant integrity:** preserve V4 composite and trigger checks in future service validation.
+1. **Participant integrity.** C5 supplements V4 composite and trigger checks with binding validation.
 2. **Review reveal deadline:** Define when reviews_reveal_at is set and how the review reveal process is triggered. The deadline is stored on the collaboration and is not duplicated in individual review records.
 3. **Circular offer reference:** `collaborations.current_offer_version_id` references `offer_versions`, while `offer_versions.collaboration_id` references `collaborations`. Create the tables first and add the pointer FK in a later migration statement.
 4. **Payment capture uniqueness:** use a partial unique index or equivalent database protection so one obligation cannot be satisfied by multiple captured attempts.
 5. **Revision limit enforcement:** count revision requests under transaction/locking so concurrent requests cannot exceed the agreed limit.
 6. **Dispute/submission consistency:** ensure the referenced submission belongs to a deliverable in the same collaboration.
 7. **Role/profile consistency:** enforce that creator and business profiles are owned by users with the matching role.
-8. **Currency policy:** validate future offer and payment currencies against the campaign. C4 supplies no compensation currency.
+8. **Currency policy.** C5 enforces INR. C4 supplies no compensation currency. Payment currency validation remains future work.
 
 These are implementation-level integrity checks, not invitations to expand the MVP scope.
 

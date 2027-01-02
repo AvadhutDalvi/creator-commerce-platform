@@ -6,7 +6,7 @@ The [project context](../PROJECT_CONTEXT.md) describes the architecture and work
 
 **Historical decision · 17 December 2026** — The owner [accepted the Business Verification document management backend through B6](architecture/business-verification-mvp-closure.md) for MVP development. B6.1 remains deferred and incomplete.
 
-**Current status** — Business Verification through B7.3 includes the accepted owner-read consistency fix. Administrators approve businesses and eligible owners publish campaigns directly. C1 through C3 are integrated. The owner formally accepted C4 and C4-R1 for MVP backend development. C4-01 is closed. Documentation alignment is complete, pending owner review. Git integration is pending. Frontend integration remains incomplete. Staging and production deployment remain unapproved.
+**Current status · 2 January 2027** — Business Verification through B7.3 includes the accepted owner-read fix. Administrators verify businesses. Eligible owners publish directly. C1 through C4-R1 are integrated. The owner formally accepted C5, C5-R1 and C5-R2 after independent **PASS WITH CONCERNS** and approved all remaining dispositions. No mandatory remediation remains. Documentation awaits owner approval. C5 Git integration remains pending. C6 is unstarted and unauthorized. Frontend integration, staging and production approval remain outstanding.
 
 ## Completed work
 
@@ -18,6 +18,7 @@ The [project context](../PROJECT_CONTEXT.md) describes the architecture and work
 | YouTube integration | YouTube is the only enabled MVP social provider. OAuth initiation and callback, single-use state, PKCE, channel lookup, encrypted credentials, refresh, reconnect, account listing and local disconnect are implemented. |
 | Business Verification | Fixed V1 requirements, owner-authorized drafts, private PDFs and recovery, immutable submission snapshots, administrator review, audited approval or rejection, owner status and history. |
 | Campaigns | Active business owners can create multiple complete drafts, list and retrieve their campaigns across statuses, and replace draft fields with an expected version. Verified, eligible owners can publish directly with a mandatory audit event. Active creators with a profile can browse, filter and search eligible published campaigns and retrieve private, read-only detail responses. Eligible creators can apply once per campaign and read their history. Owners can list and inspect applicants on their campaigns. See the [campaign API and transaction flows](api/campaigns.md). |
+| Negotiations | Owners initiate against pending applicants. Participants exchange immutable offers, decline or agree to the exact current version. Confirmation checks budget and creator capacity, accepts the application and records mandatory audit evidence atomically. |
 
 ## Business Verification milestones
 
@@ -103,10 +104,119 @@ Current status and history include decision outcomes, remarks, timestamps and su
 | C3 — Creator Campaign Discovery | Accepted with [eight dispositions](#c3-independent-review-findings). The owner confirmed C3 integration into `develop` through PR #11, feature `241e5ab0cfd77e8fa379edb441290d2e1365eca6`, merge `9537e8fd09b6d5649e0571d400f6e93fe63cffb3`. |
 | C4 — Campaign Applications and Applicant Management | Formally accepted. One application per creator profile and campaign, initially `PENDING`, with an optional message, plus four private historical reads. |
 | C4-R1 — Strict UTF-8 Request Validation | Formally accepted after independent PASS. C4-01 closed. |
-| C5 | No scope authorized or work started. |
-| Later marketplace work | Creator selection and negotiation, collaboration and deliverables, and payments remain future work. |
+| C4 integration | Owner-confirmed PR #12 into `develop`, feature `19aa1fc`, merge `4b6f52f`. Latest integrated milestone. |
+| C5 | Accepted structured negotiation and collaboration confirmation. [API](api/campaigns.md#structured-negotiation) and [accounting rules](database/database-design.md#84-confirmation-and-campaign-budget-transaction). |
+| C5-R1 | Accepted historical assent, campaign accounting, lifecycle and presentation corrections plus targeted regressions. |
+| C5-R2 | Accepted final completion-evidence checks, guarded writes and compatibility tests. Six-document alignment complete pending owner approval. |
+| Later marketplace work | Execution, deliverable submissions, revision workflows, notifications and payments remain outside C5. |
 
 Git references reflect historical evidence. The latest checkpoint comes from the owner. No Git check was performed for this alignment.
+
+### Accepted C5 verification
+
+These are historical backend results. The owner accepted all three C5 stages on 2 January 2027. The final review found no mandatory production or regression work. The approval covers confirmation of terms only.
+
+| Metric | C4-R1 | C5 | C5-R1 | C5-R2 |
+|---|---:|---:|---:|---:|
+| Surefire reports | 81 | 88 | 88 | 88 |
+| Cases | 694 | 760 | 787 | 796 |
+| Passed | 683 | 749 | 776 | 785 |
+| Failures | 0 | 0 | 0 | 0 |
+| Errors | 0 | 0 | 0 | 0 |
+| Existing Instagram skips | 11 | 11 | 11 | 11 |
+| Campaign | 220 | 286 | 313 | 322 |
+| PostgreSQL-backed campaign | 163 | 210 | 236 | 245 |
+| Campaign concurrency | 52 | 72 | 72 | 72 |
+| Embedded campaign HTTP | 11 | 13 | 13 | 13 |
+| Negotiation | 0 | 66 | 93 | 102 |
+
+Subsets overlap. C5-R2 retained all 787 occurrence-aware C5-R1 identities and outcomes, including 776 passes and the same skips (9 in `SocialOAuthTokenExchangeClientTest` and 2 in `SocialProviderIdentityClientTest`). All 20 negotiation concurrency cases remained. All 88 raw full-run XML fingerprints matched retained records. The 102 negotiation and 322 focused campaign outcomes matched the full run.
+
+**Reproduction.** C5-R1 reproduced four failures across `invalidProposerTime` and `movedCommitment` (two cases each). All four passed after correction. Two intermediate focused `stableHistory` failures are separate from this reproduction. The final focused run passed 313/313.
+
+| C5-R2 execution | Total | Passed | Failed | Errors | Skipped |
+|---|---:|---:|---:|---:|---:|
+| Pre-fix reproduction | 9 | 2 | 7 | 0 | 0 |
+| Post-fix reproduction | 9 | 9 | 0 | 0 | 0 |
+| Negotiation regression | 102 | 102 | 0 | 0 | 0 |
+| Focused campaign | 322 | 322 | 0 | 0 | 0 |
+| Full clean verification | 796 | 785 | 0 | 0 | 11 |
+
+The nine new PostgreSQL 17 MockMvc cases were separate from embedded HTTP tests. Review matched the nine identities and identical test-source fingerprints before and after the fix. Seven intentional failures exposed two successful offer writes (201), acceptance and decline (200) and misleading active, expired and cancelled presentation on all three reads. After correction all four mutations returned 409 with unchanged eight-table snapshots and all three presentations returned `HISTORICAL`. Both completed-accounting controls passed throughout, with and without a completion timestamp.
+
+**Historical execution from `backend/`**
+
+```powershell
+.\mvnw.cmd --offline "-Dspring.datasource.driver-class-name=" clean verify
+```
+
+The successful isolated run used synthetic process-local settings, offline Maven, disposable PostgreSQL 17 with `jdbc:tc:postgresql:17-alpine:///c5_r2_regression` and fixture-specific containers, Flyway enabled, Hibernate schema validation, disabled live integrations and preserved social refresh-lock isolation. The command alone does not establish isolation. Repackaging succeeded. Review matched 25/25 C5 and 257/257 application classes to the archive and 18/18 source migrations to packaged bytes. Packaged startup, deployment and production readiness remain unverified.
+
+#### Implementation and evidence inventory
+
+The 309-path pre-C5 inventory gained exactly 20 source paths. Under `backend/src/main/java/com/creatorcommerce/platform/campaign/` the 12 production files are:
+
+- `controller/BusinessNegotiationController.java`, `controller/CreatorNegotiationController.java`
+- `dto/NegotiationRequests.java`, `dto/NegotiationResponses.java`
+- `repository/NegotiationRepository.java`, `repository/OfferVersionRepository.java`, `repository/NegotiationQueryRepository.java`, `repository/CampaignCommitmentRepository.java`, `repository/NegotiationAudit.java`
+- `service/NegotiationService.java`, `service/NegotiationQueryService.java`, `service/NegotiationPolicy.java`
+
+Under `backend/src/test/java/com/creatorcommerce/platform/campaign/` the eight test and support files are:
+
+- `controller/NegotiationControllerTest.java`, `service/NegotiationPolicyTest.java`, `service/NegotiationServiceTest.java`, `support/NegotiationPostgresFixture.java`
+- `integration/NegotiationPostgresIntegrationTest.java`, `integration/NegotiationSecurityIntegrationTest.java`, `integration/NegotiationConcurrencyTest.java`, `integration/NegotiationHttpTest.java`
+
+R1 edited nine existing paths. R2 edited only `NegotiationRepository.java` and `NegotiationPostgresIntegrationTest.java`. Neither added files or migrations. The pre-alignment inventory covered 329 paths (328 hashes, `application.properties` metadata only). Protected and sensitive materials are excluded. The expected integration scope is 20 implementation paths plus six Markdown files, pending owner-controlled Git verification.
+
+Owner-local evidence directories are outside the repository. The independent review verified `D:\SpringBoot\influencebridge-audit-evidence\C5\` (176/176), `D:\SpringBoot\influencebridge-audit-evidence\C5-R1\` (190/190), `D:\SpringBoot\influencebridge-audit-evidence\C5-R2\` (166/166) and 20/20 earlier C4 and C4-R1 fingerprints.
+
+| Artifact | Verified SHA-256 |
+|---|---|
+| C5-R2 manifest (166 entries, 25,181 bytes) | `E6F0F388AAC236356D1DE7C093C0C20A5663E3838731DD5224A34B7231FDADC2` |
+| C5-R2 repackaged archive | `64D83F0D3C88AD6B1EC1081A91FD4B19A620E9EB1889314FDC3FEB8F47A5E5D2` |
+| C5-R1 `full.log` | `A7DA42A03B970F62EE429C0AE4C505AA435470497BBD2FA5AD2A4C2AAEDAE6FE` |
+| V5 (prefix `7156EBF99978`) | `7156EBF999784492FEC23BB7FF95815F53FEE5046D0CD06551358238B65BACD5` |
+| V14 (prefix `64C8C0BD596E`) | `64C8C0BD596EBD0F8FD2B03AD0797493BD736BD9C8080540F1C00C1BCAF8082B` |
+
+V5 and V14 source, historical fingerprints and packaged bytes agree. Earlier prefix differences were transcription errors. Local manifest consistency cannot independently attest execution. Sanitized reports and original XML hashes cannot recover superseded raw reports or prove every process setting, argument, absence of network traffic or complete build provenance.
+
+### C5 findings
+
+| Finding | Severity | Owner-approved disposition |
+|---|---|---|
+| C5-01 | High | Closed in R1. Enforce exact proposer-assent chronology. |
+| C5-02 | High | Closed in R1. Check both historical and current campaign associations in commitment accounting. |
+| C5-03 | Medium | Closed through R1 and R2. Validate ancestry, lifecycle and terminal evidence including completion. |
+| C5-04 | Medium | Closed through R1 and R2. Use conservative historical offer presentation for inconsistent records. |
+| C5-05 | Low | Closed in R1 with snapshot and cursor regression coverage. |
+| C5-06 | Low | Closed in R1 with inherited controller authorization coverage. |
+| C5-07 | Low | Closed in R1 with deterministic UUID construction in test requests. |
+| C5-08 | Informational | Recorded corrected historical datasource observations below. |
+| C5-09 | Informational | Recorded historical evidence limitations, including superseded focused XML. |
+| C5-R1-01 | Medium | Closed in R2. Incompatible completion evidence blocks open mutations and misleading decline presentation. |
+| C5-R1-02 | Unverified severity | Recorded two intermediate focused failures. Complete assertion diagnostics and intermediate source bytes remain unavailable. |
+| C5-R1-03 | Informational | Recorded incomplete log fingerprint transcription. Verified original `full.log` above. |
+| C5-R1-04 | Informational | Resolved and recorded V14 transcription discrepancy. |
+| C5-R1-05 | Unverified severity | Deferred isolated assent at expiry, cross-business reassignment, sanitized 500 body and clock-controlled PostgreSQL equality assertions. |
+| C5-R2-01 | Informational | Resolved and recorded V5 transcription discrepancy. |
+| C5-R2-02 | Low | Deferred aligning the expired fixture’s surrounding collaboration and audit timestamps. |
+| C5-R2-03 | Low | Deferred explicit summary and detail collaboration-status assertions alongside offer state. |
+| C5-R2-04 | Informational | Recorded one unattributed console refusal under C2-01. |
+| C5-R2-05 | Informational | Acknowledged and recorded historical execution provenance limits. |
+
+The retained C5-R1 summaries establish the dispositions of C5-R1-02 and C5-R1-05 but do not supply their original severity labels. Both remain non-blocking under the owner decision.
+
+#### C2-01 during C5
+
+| Full-run observations | C5 | C5-R1 | C5-R2 |
+|---|---:|---:|---:|
+| Hikari starts | 35 | 35 | 35 |
+| Observed shutdown completions | 24 | 24 | 24 |
+| XML validation warnings | 64 | 65 | 63 |
+| Console validation warnings | 70 | 70 | 70 |
+| Console connection refusals | 12 | 11 | 17 |
+
+The XML and console streams overlap. Do not sum observations or infer distinct causes. In R2 all 16 XML refusal observations correlated with earlier Business Verification pools 5, 7, 10, 11, 12, 14 and 15. One of 17 console observations remains unattributed. No failed active negotiation operation was associated with the attributable observations. Negotiation pools 28–31 all showed shutdown completion. Isolated negotiation and focused campaign logs showed no warnings or refusals. The precise cause remains unproven. C2-01 requires separately authorized maintenance before release-readiness verification.
 
 ### Accepted C4-R1 verification baseline
 
@@ -297,8 +407,8 @@ The approved MVP flow is `DRAFT` → `PUBLISHED`. The previous campaign submissi
 | Status | Scope |
 | --- | --- |
 | Partial | YouTube refresh logic exists. Automated refresh scheduling is absent. [Disconnect](api/social-accounts.md) removes local credentials and retains profile history. It does not revoke access at Google. |
-| Schema foundations | Creator portfolios, creator verification, offers, collaborations, deliverables, disputes, reviews, payments, notifications and outbox processing lack complete workflows. Business Verification writes evidence-access and decision events. C2 records publication events and C4 records submission events. |
-| Planned and unimplemented | Business-facing creator search, application editing, withdrawal and decisions, shortlisting, applicant selection and ranking, communication and invitations, negotiation and collaboration workflows, mutual acceptance of immutable final terms, budget reservations and aggregate commitment enforcement, Razorpay processing and settlement, versioned fee accounting and the frontend. |
+| Schema foundations | Portfolios, creator verification, execution, disputes, reviews, payments, notifications and outbox processing lack complete workflows. C5 stores deliverable terms only. |
+| Planned and unimplemented | Business-facing creator search, application editing, withdrawal and independent decisions, shortlisting, automated ranking, invitations, general chat, submissions and revisions, escrow, Razorpay processing and settlement, versioned fee accounting and frontend integration. |
 | Explicitly deferred | Instagram OAuth/API activation, platform fee activation, OCR, AI verification and automatic government registry checks. |
 
 ## Historical verification after the B7.3 owner-read fix · 23 December 2026
@@ -389,4 +499,4 @@ The 11 skips correspond to disabled Instagram provider tests. The verification s
 
 ## Working boundary
 
-Follow [Agents.md](../Agents.md) where available locally. Preserve and exclude it, `B7.1-review.patch`, `B7.2-source-review.txt`, `docs/architecture/business-verification-b7-3-independent-review.md` and unrelated root `src/` from integration. Leave root `src/` untouched. Next comes owner documentation approval, then separately authorized owner-controlled C4 Git verification and integration. C5 remains unstarted.
+Follow [Agents.md](../Agents.md) where available locally. Preserve and exclude it, `B7.1-review.patch`, `B7.2-source-review.txt`, `docs/architecture/business-verification-b7-3-independent-review.md` and unrelated root `src/` from integration. Leave root `src/` untouched. Next comes owner documentation approval, then separately authorized C5 Git verification and integration. C6 remains unstarted and unauthorized.

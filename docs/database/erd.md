@@ -1,7 +1,7 @@
 # Entity Relationship Diagram (ERD)
 
 **Project:** Creator–Business Marketplace  
-**Diagram scope** — Business Verification through V14 and campaigns through V18, including C4 applications. Other module diagrams include historical design notes. Later marketplace workflows are proposals, including payments and collaboration.
+**Diagram scope** — Business Verification diagram through V14 and campaigns on V1–V18 including accepted C5-R2. The campaign workflow ends at collaboration confirmation. Execution and payments remain proposals. Other diagrams include historical design notes.
 Use Flyway migrations for the physical schema and [database design](database-design.md) for lifecycle rules.
 
 This document visualizes the current database schema and proposed target design. Existing migration-backed tables and planned social-integration changes are identified separately. Diagrams are split by domain for readability on GitHub. The overview shows the main cross-module relationships; domain diagrams show key columns and detailed relationships.
@@ -31,7 +31,7 @@ erDiagram
     CATEGORIES ||--o{ CAMPAIGNS : classifies
     CAMPAIGNS ||--o{ APPLICATIONS : receives
     APPLICATIONS ||--o| COLLABORATIONS : may_create
-    COLLABORATIONS ||--o| OFFER_VERSIONS : current_offer
+    COLLABORATIONS |o--o| OFFER_VERSIONS : current_offer
     COLLABORATIONS ||--o{ OFFER_VERSIONS : has_versions
     OFFER_VERSIONS ||--o{ OFFER_ACCEPTANCES : receives
     COLLABORATIONS ||--o{ DELIVERABLES : contains
@@ -362,7 +362,7 @@ C3 adds no table, relationship, column, index, extension or migration. Expiry do
 
 Submission rechecks C3 visibility and inserts only `PENDING`, without a slot reservation or applicant limit. The same transaction writes a mandatory V7 `CAMPAIGN_APPLICATION_SUBMITTED` event using the persisted UUID and generic `CAMPAIGN_APPLICATION` reference, without a new foreign key. Creator history and owned-campaign applicant reads check current actors and ownership independently of expiry and continued business verification. Historical `ACCEPTED`, `REJECTED` and `WITHDRAWN` remain readable. C4 provides no transitions or automatic collaboration.
 
-**Historical and future scope.** `SUBMITTED_FOR_REVIEW`, `NEEDS_CHANGES`, `PAUSED` and `CLOSED` remain readable by owners only, with no corresponding transitions. Published editing, administrative moderation, reporting, pause, closure, deletion and republication are unsupported. Future commitments must respect both budget and creator capacity. Cancellation must release both atomically.
+**Historical and future scope.** `SUBMITTED_FOR_REVIEW`, `NEEDS_CHANGES`, `PAUSED` and `CLOSED` remain readable by owners only, with no corresponding transitions. Published editing, administrative moderation, reporting, pause, closure, deletion and republication are unsupported. C5 checks both limits on agreement.
 
 ## 6. Collaborations and negotiations
 
@@ -373,6 +373,7 @@ erDiagram
     APPLICATIONS {
         uuid id PK
         uuid creator_profile_id FK
+        uuid campaign_id FK
     }
     CREATOR_PROFILES {
         uuid id PK
@@ -385,7 +386,7 @@ erDiagram
     }
     COLLABORATIONS {
         uuid id PK
-        uuid application_id FK
+        uuid application_id FK, UK
         uuid creator_profile_id FK
         uuid business_profile_id FK
         uuid current_offer_version_id FK
@@ -402,9 +403,9 @@ erDiagram
         uuid parent_version_id FK
         uuid created_by_user_id FK
         int version_number
-        integer amount_minor
+        bigint amount_minor
         string currency
-        json deliverables_snapshot
+        jsonb deliverables_snapshot
         date start_date
         date due_date
         int revision_limit
@@ -420,11 +421,11 @@ erDiagram
         datetime accepted_at
     }
     APPLICATIONS ||--o| COLLABORATIONS : may_create
-    COLLABORATIONS ||--o| OFFER_VERSIONS : current_offer
+    COLLABORATIONS |o--o| OFFER_VERSIONS : current_offer
     CREATOR_PROFILES ||--o{ COLLABORATIONS : participates
     BUSINESS_PROFILES ||--o{ COLLABORATIONS : participates
     COLLABORATIONS ||--o{ OFFER_VERSIONS : has_versions
-    OFFER_VERSIONS o|--o{ OFFER_VERSIONS : supersedes
+    OFFER_VERSIONS |o--o{ OFFER_VERSIONS : parent_of
     USERS ||--o{ OFFER_VERSIONS : creates
     OFFER_VERSIONS ||--o{ OFFER_ACCEPTANCES : receives
     USERS ||--o{ OFFER_ACCEPTANCES : accepts
@@ -432,9 +433,15 @@ erDiagram
 
 **V4 integrity.** Unique `collaborations.application_id` permits at most one collaboration per application. The composite foreign key on `(application_id, creator_profile_id)` references `applications(id, creator_profile_id)` via `uq_applications_id_creator`. A trigger checks the business against the campaign on insert or relevant update. V18 preserves these links.
 
-**Future workflow.** A collaboration is created when a business accepts an application and begins in `NEGOTIATING`. Each offer/counteroffer is a new immutable version; `version_number` is unique per collaboration. The current-offer pointer must reference a version belonging to that collaboration (enforce with a composite foreign key or equivalent database-level constraint). The offer creator and both acceptors must be participants. Both participants must explicitly accept the same current, unexpired version before confirmation. Default offer expiry is seven calendar days. The accepted offer's revision limit is copied to each deliverable.
+**[C5 negotiation](../api/campaigns.md#structured-negotiation).** A business owner creates one `NEGOTIATING` collaboration against a pending applicant. Each version belongs to exactly one collaboration. A version can be current for zero or one collaboration and have zero or one parent. V4 composite FKs constrain both optional links to that collaboration. The service appends versions starting at 1 with the immediate predecessor as parent. Only the recipient may counter a live version. After seven calendar days in India either eligible participant may replace it.
+
+Each assent links one user and one version, unique together. Proposing records author assent. Explicit acceptance by the other participant on that exact current unexpired version confirms the collaboration and accepts the application atomically. Decline leaves the application pending and ends negotiation without reopening. V7 audit actor references a user. Generic entity IDs identify collaborations or offer versions without physical FKs. See [audit keys](database-design.md#c5-audit-events).
+
+**Historical integrity.** C5-R1 checks proposer times and current and retained campaign associations. C5-R2 requires absent confirmation and completion timestamps for open negotiations and supported declines. Conflicting completion evidence yields conservative `HISTORICAL` offer state without changing persisted status. Under the campaign lock, [accounting](database-design.md#84-confirmation-and-campaign-budget-transaction) includes valid confirmed, in-progress and completed commitments even when legacy completion time is absent. Applying and negotiating reserve no slot or money.
 
 ## 7. Deliverables, submissions, revisions, disputes, and reviews
+
+These schema relationships support future execution. C5 stores structured deliverable terms and revision entitlement only.
 
 Tables: `deliverables`, `deliverable_submissions`, `deliverable_files`, `revision_requests`, `disputes`, `reviews`.
 
@@ -521,6 +528,8 @@ erDiagram
 
 ## 8. Payments
 
+These are future workflows. Confirmation creates no payment obligation.
+
 Tables: `payment_obligations`, `payment_attempts`, `provider_webhook_events`.
 
 ```mermaid
@@ -567,7 +576,7 @@ erDiagram
     PAYMENT_ATTEMPTS o|--o{ PROVIDER_WEBHOOK_EVENTS : may_generate
 ```
 
-**Rules:** One full-amount payment obligation per collaboration; multiple attempts per obligation. Razorpay Checkout is used in test mode. Work starts only after payment is verified as captured. Failed attempts do not erase the obligation and may be retried. Enforce unique `(provider, provider_event_id)` for webhook idempotency; retain event type, processing status, receive/process timestamps, and processing error. The webhook's payment-attempt reference may be null when an event cannot yet be associated. No escrow, wallet, split settlement, milestone payments, or automated creator payouts in the MVP; creator payout is manual and outside the platform.
+**Rules:** One full-amount payment obligation per collaboration; multiple attempts per obligation. Razorpay Checkout is planned in test mode. Work starts only after payment is verified as captured. Failed attempts do not erase the obligation and may be retried. Enforce unique `(provider, provider_event_id)` for webhook idempotency; retain event type, processing status, receive/process timestamps, and processing error. The webhook's payment-attempt reference may be null when an event cannot yet be associated. No escrow, wallet, split settlement, milestone payments, or automated creator payouts in the MVP; creator payout is manual and outside the platform.
 
 ## 9. Platform operations
 
@@ -616,7 +625,7 @@ erDiagram
     USERS o|--o{ AUDIT_EVENTS : performs
 ```
 
-**Rules:** Notifications are user-scoped and support read/unread state, with optional polymorphic reference fields. Audit records include actor, action/entity metadata, and IP address. Audit events are append-only. Outbox events are written in the same transaction as the business change. A PostgreSQL-backed worker processes events with retries and lease/lock support; RabbitMQ is deferred. `aggregate_type` and `aggregate_id` are intentionally polymorphic, not conventional foreign keys.
+**Operations.** Audit history is preserved by application policy. V7 allows a nullable actor and IP and does not enforce universal append-only access or uniqueness. Notification and outbox processing remain future design. Their polymorphic references do not imply domain foreign keys.
 
 ## 10. Cross-table integrity rules
 
@@ -624,7 +633,7 @@ erDiagram
 2. **Current offer integrity:** `collaborations.current_offer_version_id` must point to an offer version belonging to that collaboration.
 3. **Offer acceptance:** Both acceptances required for confirmation must come from the creator and business participants and refer to the same current, unexpired version.
 4. **Campaign capacity:** Check budget and creator capacity atomically when mutual acceptance confirms a collaboration. Lock the campaign row during the check and update.
-5. **Cancellation:** Set `CANCELLED` and release budget commitment and creator slot in the same transaction.
+5. **Decline.** C5 sets `CANCELLED` before commitment. Post-confirmation cancellation and rules 6–10 are outside C5.
 6. **Payment gate:** Do not move a collaboration to `IN_PROGRESS` until its obligation is marked paid based on a verified captured payment.
 7. **Deliverable permissions:** Only the business participant may approve a submission or request revisions. Either participant may raise a dispute.
 8. **Revision cap:** The number of revision requests for a deliverable cannot exceed its `revision_limit`.
