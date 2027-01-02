@@ -1,13 +1,11 @@
 
 # Creator Commerce Platform
 
-Creator Commerce Platform (InfluenceBridge) connects businesses and content creators. Verified businesses publish campaigns directly. Eligible creators can browse and search published campaigns through the Spring Boot backend. They can also apply and revisit their applications. Businesses can view applicants for campaigns they own.
+Creator Commerce Platform (InfluenceBridge) connects businesses and content creators. Its Spring Boot backend supports the marketplace workflow from business verification to agreement on collaboration terms.
 
 ## Overview
 
-Creator Commerce Platform aims to simplify influencer marketing by providing a centralized platform where businesses can find suitable creators and creators can discover relevant brand collaboration opportunities.
-
-The platform focuses on structured campaign management, transparent negotiations, secure authentication, and reliable collaboration workflows.
+Administrators verify businesses. Eligible owners publish campaigns directly and review applicants. Creators discover campaigns and apply. An owner can then propose terms to an applicant. Both participants must agree to the same offer version before the backend confirms the collaboration and accepts the application.
 
 ## MVP scope
 
@@ -19,7 +17,9 @@ Active creators with a profile can [browse published campaigns and retrieve deta
 
 **Campaign applications (C4 and C4-R1).** Creators can [apply once per eligible campaign](docs/api/campaigns.md#campaign-applications) with an optional plain-text message. The backend validates strict UTF-8 and records a pending application without compensation or a reserved slot. Creator history and business applicant lists and details remain read-only, including after campaign expiry.
 
-**Future work** includes frontend integration, portfolios, application transitions, communication, shortlisting, creator selection, negotiations, collaboration, deliverables, reviews and payments.
+**[Structured negotiation](docs/api/campaigns.md#structured-negotiation) (C5).** Each offer records compensation in INR paise, deliverable descriptions, a revision limit and an optional note. Counteroffers preserve earlier versions. Confirmation checks the total committed budget and creator limit atomically. Applications and open offers reserve neither.
+
+**Future work** includes frontend integration, portfolios, shortlisting, automated ranking, chat, notifications, collaboration execution, deliverable submissions and revisions, reviews, payments, escrow and settlement.
 
 ## Technology Stack
 
@@ -48,7 +48,7 @@ See [project context](PROJECT_CONTEXT.md) for backend versions and development b
 
 ## Project Architecture
 
-The Spring Boot backend is a modular monolith. Campaign services use JPA for drafts and publication and parameterized JDBC for discovery and applications. Flyway migrations span V1–V18.
+The Spring Boot backend is a modular monolith. Campaign services use JPA for drafts and publication and parameterized JDBC for discovery, applications and negotiations. Flyway migrations span V1–V18. See the [database design](docs/database/database-design.md#8-module-4--collaborations-and-negotiations) for transaction and audit rules.
 
 - Frontend: planned React-based user interface
 - Backend: Spring Boot REST API
@@ -83,9 +83,10 @@ creator-commerce-platform/
 | C3 — Creator Campaign Discovery | Accepted and merged into `develop` through PR #11 |
 | C4 — Campaign Applications and Applicant Management | Formally accepted for MVP backend development. Applicant access is read-only. |
 | C4-R1 — Strict UTF-8 Request Validation | Formally accepted after independent PASS. C4-01 closed. |
-| Creator selection and negotiation, collaboration and deliverables, payments | Future scope |
+| C5 — Structured negotiation and collaboration confirmation | Formally accepted with C5-R1 and C5-R2 on 2 January 2027 after independent PASS WITH CONCERNS |
+| Execution and payments | Future scope |
 
-The [accepted verification record](docs/development-status.md#accepted-c4-r1-verification-baseline) covers 694 backend cases, 683 passed and 11 existing Instagram skips, with zero failures or errors. All 220 campaign cases passed. C4 documentation alignment is complete. Owner documentation approval and separate owner-controlled Git integration remain pending. C5 has not started. B6.1 live Cloudinary verification remains incomplete. Staging and production readiness remain unverified.
+The [accepted C5 verification record](docs/development-status.md#accepted-c5-verification) covers 796 backend cases. Of these, 785 passed, including all 322 campaign cases, with zero failures, zero errors and 11 existing Instagram skips. C4 is merged. C5 documentation awaits owner approval and Git integration remains owner-controlled and pending. C6 is unstarted and unauthorized. B6.1 live Cloudinary verification remains incomplete. Staging and production readiness remain unverified.
 
 ## Development Workflow
 

@@ -1,8 +1,8 @@
 # Campaigns API
 
-The [accepted campaign backend](../development-status.md#campaigns-and-roadmap) supports owner draft management and reads (C1 and C1-R1), direct publication (C2), [creator discovery](#creator-campaign-discovery) (C3) and [campaign applications](#campaign-applications) (C4 and C4-R1). Administrators approve Business Verification applications. Individual campaigns do not require administrator approval.
+The [accepted campaign backend](../development-status.md#campaigns-and-roadmap) supports owner draft management and reads (C1 and C1-R1), direct publication (C2), [creator discovery](#creator-campaign-discovery) (C3) and [campaign applications](#campaign-applications) (C4 and C4-R1), followed by [structured negotiation and confirmation](#structured-negotiation) (C5 including R1 and R2). Administrators approve Business Verification applications. Individual campaigns do not require administrator approval.
 
-Send `Authorization: Bearer <JWT>` on every request. The seven `/api/business/` routes require `BUSINESS_OWNER` and the five singular `/api/creator/` routes require `CREATOR`. All check persisted identity.
+Send `Authorization: Bearer <JWT>` on every request. Across 25 endpoints the 14 `/api/business/` routes require `BUSINESS_OWNER` and the 11 singular `/api/creator/` routes require `CREATOR`. All check persisted identity. The first 12 routes cover C1–C4. The [13 negotiation endpoints](#structured-negotiation) follow the application contract.
 
 | Method | Path | Success | Response data |
 | --- | --- | --- | --- |
@@ -459,4 +459,137 @@ After these waits and before conditional insertion, the server captures one UTC 
 
 The [conditional insert and mandatory audit](../database/database-design.md#72-applications) commit atomically. Only the campaign/creator conflict maps to 409. Each historical GET uses one read-only `REPEATABLE_READ` snapshot for identity, ownership, projections and applicable counts. Separate requests may differ. Reads produce no submission event.
 
-New rows are `PENDING` without compensation. `ACCEPTED`, `REJECTED` and `WITHDRAWN` remain readable historical values. `maxCreators` does not cap applicants. No slots are reserved. Editing, withdrawal, acceptance, rejection, matching, shortlisting, selection, communication, negotiation, collaboration and payments remain outside C4.
+Applying creates a `PENDING` row without compensation and reserves no slot. `maxCreators` does not cap applicants. `ACCEPTED`, `REJECTED` and `WITHDRAWN` remain readable. Only C5 agreement changes a pending application to accepted. There is no standalone applicant decision endpoint.
+
+## Structured negotiation
+
+C5, C5-R1 and C5-R2 were accepted on 2 January 2027. The owner and applicant negotiate privately. The server resolves the authenticated UUID, active persisted account with the route's role and associated profile. Only the campaign owner or the application creator on the corresponding route can act. Callers cannot supply participant IDs. Administrators have no negotiation authority.
+
+Use canonical hyphenated UUIDs for path identifiers and offer references. `campaignId` and `applicationId` must identify a matching owned campaign and applicant. `negotiationId` is the collaboration UUID. Both controllers inherit the same six participant operations. Only the business controller adds initiation.
+
+| Method | Path | Operation | HTTP | Success data | Exact success message |
+|---|---|---|---:|---|---|
+| POST | `/api/business/campaigns/{campaignId}/applications/{applicationId}/negotiations` | Initiate | 201 | `Detail` | Negotiation initiated |
+| GET | `/api/business/negotiations` | List | 200 | `Page<Summary>` | Negotiations retrieved |
+| GET | `/api/business/negotiations/{negotiationId}` | Detail | 200 | `Detail` | Negotiation retrieved |
+| GET | `/api/business/negotiations/{negotiationId}/offers` | History | 200 | `Page<Offer>` | Offers retrieved |
+| POST | `/api/business/negotiations/{negotiationId}/offers` | Counter | 201 | `Offer` | Offer created |
+| POST | `/api/business/negotiations/{negotiationId}/accept` | Accept | 200 | `Detail` | Collaboration confirmed |
+| POST | `/api/business/negotiations/{negotiationId}/decline` | Decline | 200 | `Detail` | Negotiation declined |
+| GET | `/api/creator/negotiations` | List | 200 | `Page<Summary>` | Negotiations retrieved |
+| GET | `/api/creator/negotiations/{negotiationId}` | Detail | 200 | `Detail` | Negotiation retrieved |
+| GET | `/api/creator/negotiations/{negotiationId}/offers` | History | 200 | `Page<Offer>` | Offers retrieved |
+| POST | `/api/creator/negotiations/{negotiationId}/offers` | Counter | 201 | `Offer` | Offer created |
+| POST | `/api/creator/negotiations/{negotiationId}/accept` | Accept | 200 | `Detail` | Collaboration confirmed |
+| POST | `/api/creator/negotiations/{negotiationId}/decline` | Decline | 200 | `Detail` | Negotiation declined |
+
+Every success sets `Cache-Control: private, no-store, max-age=0`. Initiation also returns `Location: /api/business/negotiations/{negotiationId}`. The envelope is `ApiResponse<T>` with boolean `success`, string `message`, typed `data` and server instant `timestamp`. The envelope timestamp can differ from the decision time.
+
+### Operations and eligibility
+
+- **Initiate** with a proposal on a pending application. One negotiation per application across all statuses. Create `NEGOTIATING`, version 1 with no parent, author assent, pointer and `NEGOTIATION_INITIATED`. The application remains `PENDING`.
+- **Counter** with a complete proposal and `expectedCurrentOfferId`. Only the recipient may counter a live offer. At or after expiry either eligible participant may replace it. Append the next sequential version, link its predecessor, record new proposer assent, advance the pointer and audit `NEGOTIATION_OFFER_CREATED`. Old offers and assent remain intact.
+- **Accept** with the action body. Only the recipient of the exact latest, current and unexpired offer may accept. The author already assented by proposing that version. Check aggregate budget and creator capacity, insert recipient assent, verify both participants on this version and atomically set `CONFIRMED`, `confirmedAt` and application `ACCEPTED` with `COLLABORATION_CONFIRMED`.
+- **Decline** with the same action shape. Either authorized participant may end a structurally valid open negotiation, even after offer expiry, loss of business approval, campaign expiry or counterparty inactivity. Preserve the current version and pending application, set `CANCELLED` and audit `NEGOTIATION_DECLINED`. No reopening or post-confirmation cancellation.
+- **List, detail and history** require an eligible caller and consistent historical participant binding. They survive lost discovery eligibility. A contradictory ownership association excludes rows from lists and totals and hides individual resources. Reads create no audit or mutation.
+
+Initiation, counter/replacement and acceptance recheck both active accounts, roles and profiles and [C3 visibility](#creator-campaign-discovery). Require a published campaign with publication timestamp, valid ordered dates through the inclusive India end date, current qualifying `BUSINESS` approval, canonical title and description, nonblank business name, INR budget 1–1,000,000,000 paise and capacity 1–100. Future starts and previously published inactive categories remain eligible. Historical access and decline do not waive caller authorization.
+
+Writes use `READ_COMMITTED` with campaign-first exclusive locking and post-lock validation. The protected UTC instant is truncated to microseconds. Expiry is seven calendar days after creation in `Asia/Kolkata`. Acceptance requires decision time strictly before expiry. No money or slot is reserved by applying or proposing. A fresh aggregate counts confirmed, in-progress and completed agreements. The [transaction and audit rules](../database/database-design.md#84-confirmation-and-campaign-budget-transaction) require full rollback on failure. Confirmation ends C5 without payment or deliverable creation.
+
+### JSON bodies
+
+POSTs require `application/json` and no parameters. After method authorization, the shared reader checks declared length and reads at most 65,537 bytes to detect overflow, including unknown-length and chunked bodies. Exactly 65,536 bytes are permitted. Enforce strict UTF-8 before parsing, including rejection of malformed bytes and literal NUL to prevent encoding auto-detection. A UTF-8 BOM is supported. Require one object, no duplicate or unknown fields, no trailing tokens and exact nested item shapes. Mapping or transport errors may precede method checks. This provides no global rate limit, proxy buffering guarantee or slow-client protection.
+
+| Proposal field | Contract |
+|---|---|
+| `amountMinor` | Required positive integer paise within campaign budget. Currency is server-set INR. |
+| `revisionLimit` | Required integer 0–2 at proposal level, applying to each deliverable. |
+| `deliverables` | Required array of 1–10 objects containing only required strings `title` (1–200) and `description` (1–2,000). |
+| `note` | Optional string up to 1,000 normalized code points. Missing, null or blank becomes null. |
+| `expectedCurrentOfferId` | Omit on initiation. Required UUID string for counters and replacements. |
+
+Text lengths count Unicode code points after CRLF/CR to LF and C1 edge trimming. Reject NUL, unpaired surrogates and remaining ISO controls except tab and LF. Clients cannot supply a schema version, dates, payment terms, currency, author, status or expiry.
+
+**Initiate** for application `6e4104ca-54cc-47be-a7c1-d8b6a946bc53` above. Assume sufficient remaining budget and capacity.
+
+```json
+{
+  "amountMinor": 10000,
+  "revisionLimit": 1,
+  "deliverables": [{"title": "Demo", "description": "Publish one product walkthrough."}],
+  "note": "Include a close-up."
+}
+```
+
+**Creator counter** against version 1 of negotiation `14dc45fd-697d-4c04-8239-75fda23d90c1`
+
+```json
+{
+  "expectedCurrentOfferId": "fe7888b8-f2d1-4db8-b518-85bf55ae5fa1",
+  "amountMinor": 12000,
+  "revisionLimit": 1,
+  "deliverables": [{"title": "Demo", "description": "Publish one product walkthrough."}]
+}
+```
+
+**Accept or decline** version 2. The body contains exactly one field. These are alternative actions.
+
+```json
+{"expectedCurrentOfferId": "1c2d6ebe-f6ad-46a3-bfad-d303479210f7"}
+```
+
+**Business acceptance** (200)
+
+```json
+{
+  "success": true,
+  "message": "Collaboration confirmed",
+  "data": {
+    "id": "14dc45fd-697d-4c04-8239-75fda23d90c1",
+    "applicationId": "6e4104ca-54cc-47be-a7c1-d8b6a946bc53",
+    "campaignId": "2d326421-54bc-454d-8b17-e611b944c389",
+    "status": "CONFIRMED",
+    "applicationStatus": "ACCEPTED",
+    "currentOffer": {
+      "id": "1c2d6ebe-f6ad-46a3-bfad-d303479210f7",
+      "versionNumber": 2,
+      "parentOfferId": "fe7888b8-f2d1-4db8-b518-85bf55ae5fa1",
+      "authorRole": "CREATOR",
+      "amountMinor": 12000,
+      "currency": "INR",
+      "deliverables": [{"title": "Demo", "description": "Publish one product walkthrough."}],
+      "revisionLimit": 1,
+      "note": null,
+      "state": "AGREED",
+      "createdAt": "2027-02-04T09:00:00Z",
+      "expiresAt": "2027-02-11T09:00:00Z"
+    },
+    "confirmedAt": "2027-02-05T09:00:00Z",
+    "createdAt": "2027-02-03T09:00:00Z",
+    "updatedAt": "2027-02-05T09:00:00Z"
+  },
+  "timestamp": "2027-02-05T09:00:00.031Z"
+}
+```
+
+### Read models and ordering
+
+- `Detail` above includes the nullable `currentOffer` and nullable `confirmedAt`. `Summary` has the same top-level fields except it replaces `currentOffer` with `currentOfferId`, `currentVersionNumber` and `currentOfferState`. Missing historical pointers or projections can leave these nullable. Both carry the actual collaboration `status` and separate `applicationStatus`.
+- `Offer` is the object shown under `currentOffer`. `parentOfferId` is null on version 1. `authorRole` is derived from participant identity (`BUSINESS_OWNER` or `CREATOR`). Unsupported legacy fields or unrecognized snapshot shapes yield null `amountMinor`, `currency`, `deliverables`, `revisionLimit` and `note` together. No raw JSON is returned.
+- `state` and `currentOfferState` are derived. A valid open offer is `CURRENT` or `EXPIRED`. An earlier non-current version can be `SUPERSEDED`. Valid mutual agreement yields `AGREED` even after expiry. A supported decline yields `DECLINED`. Insufficient or contradictory evidence falls back to `HISTORICAL`. In particular, incompatible completion evidence on negotiating or cancelled records preserves actual status and prevents actionable or declined presentation across all three views. No automatic repair occurs.
+- GETs take no body. Detail accepts no parameters. List and history return `Page<T>` with `items`, `page`, `size`, `totalElements` and `totalPages` (ceiling of matching count divided by size). Default `page=0&size=20`. Size 1–50, nonnegative page, offset `page × size` at most 10,000. List sorts by update time then negotiation UUID descending. History sorts by version number then offer UUID descending.
+- History alone accepts `beforeVersion` with optional `size` and **no** `page`. Supply the last returned version number, e.g. `?beforeVersion=2&size=20` returns only versions below 2. Cursor responses use page 0 and totals for the entire remaining filtered set. Stop at version 1 or an empty result. Reject unknown or repeated keys, empty values, signs, non-ASCII digits, overflow or out-of-range numbers. Cursor must be a positive 32-bit integer. Each GET has one read-only `REPEATABLE_READ` snapshot. Separate calls can differ.
+
+### Negotiation errors
+
+| HTTP | Applies to |
+|---|---|
+| 400 | Invalid UUID, parameters, body, UTF-8 or individual amount over budget. Negotiation parser message `Invalid negotiation request`. |
+| 401 / 403 | Missing or invalid authentication / wrong role or ineligible persisted requester on any route. |
+| 404 | Missing profile, hidden or mismatched campaign/application on initiation, inaccessible negotiation or offer outside this negotiation. |
+| 409 | Existing negotiation, nonpending application, stale known pointer, closed or inconsistent lifecycle, incompatible completion, unauthorized turn, expired acceptance, lost ongoing eligibility or exhausted budget/capacity. Contradictory open completion rejects counter, replacement, acceptance and decline. |
+| 413 / 415 | Oversize body (`Campaign request exceeds 65536 bytes`) / unsupported media type on POST. |
+| 500 | Unresolved commitment integrity, failed required audit or unexpected persistence failure. Controlled message `An unexpected error occurred`. |
+
+Application errors use the shared envelope with `success=false` and null `data`. Infrastructure or security filters may reject requests before controller handling.
